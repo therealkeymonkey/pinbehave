@@ -1,7 +1,7 @@
 """Benchmark tasks: intent, visible examples, hidden ground truth, reference solution.
 
 Visible examples are the same in both conditions (A: a pytest file the model sees;
-B: approved specguard locked examples). They deliberately do not cover every edge
+B: approved pinbehave locked examples). They deliberately do not cover every edge
 case; the hidden tests do.
 """
 

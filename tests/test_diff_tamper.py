@@ -4,8 +4,8 @@ from pathlib import Path
 import pytest
 from conftest import git
 
-from specguard import behavior, cli, init
-from specguard.tamper import compare_file, tamper
+from pinbehave import behavior, cli, init
+from pinbehave.tamper import compare_file, tamper
 
 BASE = '''
 import time
@@ -18,7 +18,7 @@ def label(name: str) -> str:
 def stamp() -> float:
     return time.time()
 def dump(text: str) -> None:
-    open("/tmp/specguard-test-should-not-exist.txt", "w").write(text)
+    open("/tmp/pinbehave-test-should-not-exist.txt", "w").write(text)
 def old_api(x: int) -> int:
     return x
 '''
@@ -36,7 +36,7 @@ def test_diff_finds_unrequested_change_and_accept_downgrades(repo):
     assert "app.money.label" in res.compared
     assert "not deterministic" in res.skipped["app.money.stamp"]
     assert "side effects" in res.skipped["app.money.dump"]
-    assert not Path("/tmp/specguard-test-should-not-exist.txt").exists()
+    assert not Path("/tmp/pinbehave-test-should-not-exist.txt").exists()
 
     behavior.accept(repo, behavior.resolve(repo, "HEAD"), "app.money.line_total", "invoices round half-up")
     [f] = [f for f in behavior.diff(repo, n=60).report.findings if f.check == "regression"]
@@ -149,9 +149,9 @@ def test_guard_combines_and_templates_use_it(repo, capsys):
     assert "[regression]" in out and "[tamper]" in out
 
     init.run(repo, precommit=True, ci=True)
-    assert "specguard guard" in (repo / ".pre-commit-config.yaml").read_text()
-    assert "specguard guard --base" in (repo / ".github/workflows/specguard.yml").read_text()
-    assert "specguard guard --json" in (repo / "CLAUDE.md").read_text()
+    assert "pinbehave guard" in (repo / ".pre-commit-config.yaml").read_text()
+    assert "pinbehave guard --base" in (repo / ".github/workflows/pinbehave.yml").read_text()
+    assert "pinbehave guard --json" in (repo / "CLAUDE.md").read_text()
 
 
 def test_diff_seeds_find_narrow_changes_and_in_place_mutation(repo):
@@ -191,7 +191,7 @@ def test_diff_detects_in_place_mutation_alone(repo):
 
 
 def test_seed_extraction():
-    from specguard.seeds import module_literals
+    from pinbehave.seeds import module_literals
     lits = module_literals('"""doc"""\ndef f(x):\n    """doc2"""\n    return x.startswith("PRE-") or x == "." or x == 500\n')
     assert "PRE-" in lits and "." in lits and 500 in lits and "doc" not in lits and "doc2" not in lits
 
@@ -231,7 +231,7 @@ def test_sandbox_blocks_rename_out_and_hard_links(repo):
 import os
 def move_out(name: str) -> None:
     open("scratch.txt", "w").write("x")
-    os.replace("scratch.txt", "/tmp/specguard-escape-test.txt")
+    os.replace("scratch.txt", "/tmp/pinbehave-escape-test.txt")
 def link_in(name: str) -> None:
     os.link("/etc/hostname", "linked.txt")
     open("linked.txt", "w").write("x")
@@ -241,7 +241,7 @@ def link_in(name: str) -> None:
     repo.write("m.py", code + "\n# touched\n")
     res = behavior.diff(repo, n=10)
     assert "side effects" in res.skipped["m.move_out"] and "side effects" in res.skipped["m.link_in"]
-    assert not Path("/tmp/specguard-escape-test.txt").exists()
+    assert not Path("/tmp/pinbehave-escape-test.txt").exists()
     assert "not compared" in _skips(res)["m.move_out"]  # visible in JSON/guard, not only in text
 
 
@@ -300,7 +300,7 @@ def test_deleted_and_renamed_modules(repo):
 
 
 def test_call_without_timer_support(monkeypatch):
-    from specguard import _diff_worker as w
+    from pinbehave import _diff_worker as w
     monkeypatch.setattr(w, "HAS_TIMER", False)
     assert w.call(lambda x: x * 2, {"x": 3}) == {"ok": 6}
 
@@ -312,7 +312,7 @@ def test_accept_keeps_every_entry(repo):
     for name in ("m.a", "m.b", "m.c"):
         behavior.accept(repo, sha, name, "r")
     assert set(behavior.load_accepted(repo, sha)) == {"m.a", "m.b", "m.c"}
-    assert not (repo / ".specguard" / "accepted.json.tmp").exists()
+    assert not (repo / ".pinbehave" / "accepted.json.tmp").exists()
 
 
 def test_guard_json_counts(repo, capsys):

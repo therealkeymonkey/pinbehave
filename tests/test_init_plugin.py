@@ -3,7 +3,7 @@ import tomllib
 
 import pytest
 
-from specguard import init
+from pinbehave import init
 
 pytest_plugins = ["pytester"]
 
@@ -23,15 +23,15 @@ def test_init_creates_and_is_idempotent(tmp_path):
     assert settings["permissions"] == {"allow": ["Bash(ls)"]}
     cmds = [h["command"] for g in settings["hooks"]["PreToolUse"] + settings["hooks"]["PostToolUse"]
             for h in g["hooks"]]
-    assert cmds == ["specguard hook pre-edit", "specguard hook post-edit"]
+    assert cmds == ["pinbehave hook pre-edit", "pinbehave hook post-edit"]
     assert (tmp_path / "specs" / "locked").is_dir()
     assert (tmp_path / ".pre-commit-config.yaml").exists()
-    assert (tmp_path / ".github" / "workflows" / "specguard.yml").exists()
+    assert (tmp_path / ".github" / "workflows" / "pinbehave.yml").exists()
 
     init.run(tmp_path, claude_code=True, precommit=True, ci=True)  # second run changes nothing
     assert (tmp_path / "CLAUDE.md").read_text() == claude
     assert json.loads((tmp_path / ".claude" / "settings.json").read_text()) == settings
-    assert (tmp_path / "pyproject.toml").read_text().count("[tool.specguard]") == 1
+    assert (tmp_path / "pyproject.toml").read_text().count("[tool.pinbehave]") == 1
 
 
 def test_instructions_cover_draft_format_and_options(tmp_path):
@@ -55,7 +55,7 @@ def test_init_adds_dependency_once(tmp_path, before):
     data = tomllib.loads((tmp_path / "pyproject.toml").read_text())
     deps = data["project"]["dependencies"]
     assert deps.count(init.REQUIREMENT) == 1
-    assert "specguard" in data["tool"]
+    assert "pinbehave" in data["tool"]
 
 
 def test_precommit_hook_runs_on_every_commit(tmp_path):
@@ -75,16 +75,16 @@ def test_init_without_project_table_explains(tmp_path):
 
 
 def test_pytest_plugin_runs_specs_and_runtime_checks(pytester):
-    pytester.makepyprojecttoml('[tool.specguard]\nmodules = ["calc"]\n')
+    pytester.makepyprojecttoml('[tool.pinbehave]\nmodules = ["calc"]\n')
     pytester.makepyfile(calc='''
-from specguard import spec, requires, ensures
+from pinbehave import spec, requires, ensures
 @spec("C-1", intent="absolute value", examples=False)
 @ensures(lambda result: result >= 0)
 def absval(x: int) -> int:
     return x if x > -5 else -x
 ''', test_calc='''
 import pytest
-from specguard import PostconditionError
+from pinbehave import PostconditionError
 from calc import absval
 def test_runtime_contract_fires():
     with pytest.raises(PostconditionError):
@@ -92,7 +92,7 @@ def test_runtime_contract_fires():
 ''')
     result = pytester.runpytest("-p", "no:cacheprovider")
     result.assert_outcomes(passed=1, failed=1)
-    result.stdout.fnmatch_lines(["*specguard[[]C-1[]]*", "*@ensures failed*"])
+    result.stdout.fnmatch_lines(["*pinbehave[[]C-1[]]*", "*@ensures failed*"])
 
-    off = pytester.runpytest("--no-specguard", "-p", "no:cacheprovider")
+    off = pytester.runpytest("--no-pinbehave", "-p", "no:cacheprovider")
     off.assert_outcomes(failed=1)  # no spec items, and runtime checks are off

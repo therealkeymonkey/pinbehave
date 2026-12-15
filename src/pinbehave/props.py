@@ -5,7 +5,7 @@ to the first argument, which suits single-input functions such as
 ``sort(xs)``. For anything else write a lambda with named parameters.
 
 None of these is enough on its own: each is satisfied by some trivial
-implementation, which is exactly what ``specguard audit`` reports.
+implementation, which is exactly what ``pinbehave audit`` reports.
 """
 
 from __future__ import annotations

@@ -1,9 +1,9 @@
 import pytest
 
-from specguard import (PostconditionError, PreconditionError, ensures, prop, props, requires,
+from pinbehave import (PostconditionError, PreconditionError, ensures, prop, props, requires,
                        set_runtime_checks, spec)
-from specguard import registry
-from specguard.contracts import ContractSignatureError, call_pred
+from pinbehave import registry
+from pinbehave.contracts import ContractSignatureError, call_pred
 
 
 def test_registers_contracts_in_source_order():

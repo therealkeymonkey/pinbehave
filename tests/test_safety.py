@@ -8,9 +8,9 @@ import subprocess
 import pytest
 from conftest import git
 
-from specguard import approvals, behavior, cli
-from specguard.capabilities import capabilities, scan
-from specguard.protect import protect
+from pinbehave import approvals, behavior, cli
+from pinbehave.capabilities import capabilities, scan
+from pinbehave.protect import protect
 
 needs_ssh = pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="ssh-keygen not installed")
 
@@ -86,7 +86,7 @@ def test_runtime_side_effect_the_base_never_had(repo):
     repo.write("m.py", "def total(x: int) -> int:\n    return x * 2\n")
     repo.commit()
     # the path is built at runtime, so reading the code finds nothing; the sandbox does
-    repo.write("m.py", "def total(x: int) -> int:\n    open('/tmp/' + 'specguard-cap-test', 'a').write(str(x))\n"
+    repo.write("m.py", "def total(x: int) -> int:\n    open('/tmp/' + 'pinbehave-cap-test', 'a').write(str(x))\n"
                        "    return x * 2\n")
     assert not capabilities(repo).findings
     res = behavior.diff(repo, n=10)
@@ -97,12 +97,12 @@ def test_runtime_side_effect_the_base_never_had(repo):
 # ------------------------------------------------------------------ protected files
 
 def test_protected_files(repo):
-    repo.write("AGENTS.md", "# Notes\n<!-- specguard:start -->\nrun specguard guard\n<!-- specguard:end -->\n")
+    repo.write("AGENTS.md", "# Notes\n<!-- pinbehave:start -->\nrun pinbehave guard\n<!-- pinbehave:end -->\n")
     repo.write("pyproject.toml", "[project]\nname='x'\nversion='0'\n\n[tool.pytest.ini_options]\naddopts='-q'\n")
     repo.commit()
     repo.write(".github/workflows/ci.yml", "on: push\n")
     repo.write("tests/conftest.py", "import pytest\n")
-    repo.write("AGENTS.md", "# Notes, edited\n<!-- specguard:start -->\nrun specguard guard\n<!-- specguard:end -->\n")
+    repo.write("AGENTS.md", "# Notes, edited\n<!-- pinbehave:start -->\nrun pinbehave guard\n<!-- pinbehave:end -->\n")
     rep = protect(repo)
     assert ".github/workflows/ci.yml" in errors(rep)
     assert "tests/conftest.py" in warnings(rep)
@@ -118,16 +118,16 @@ def test_protected_files(repo):
 
 
 def test_project_protected_paths_come_from_base(repo):
-    repo.write("pyproject.toml", "[project]\nname='x'\nversion='0'\n[tool.specguard]\nprotected=['src/auth/**']\n")
+    repo.write("pyproject.toml", "[project]\nname='x'\nversion='0'\n[tool.pinbehave]\nprotected=['src/auth/**']\n")
     repo.write("src/auth/tokens.py", "SECRET_LEN = 32\n")
     repo.write("src/app.py", "X = 1\n")
     repo.commit()
     repo.write("src/auth/tokens.py", "SECRET_LEN = 4\n")
     assert "src/auth/tokens.py" in errors(protect(repo))
     # unprotecting in the working tree doesn't help: the base commit's list is used
-    repo.write("pyproject.toml", "[project]\nname='x'\nversion='0'\n[tool.specguard]\nprotected=[]\n")
+    repo.write("pyproject.toml", "[project]\nname='x'\nversion='0'\n[tool.pinbehave]\nprotected=[]\n")
     errs = errors(protect(repo))
-    assert "src/auth/tokens.py" in errs and "tool.specguard" in errs["pyproject.toml"]
+    assert "src/auth/tokens.py" in errs and "tool.pinbehave" in errs["pyproject.toml"]
 
 
 def test_pre_edit_hook_blocks_protected_paths(repo, monkeypatch, capsys):
@@ -139,7 +139,7 @@ def test_pre_edit_hook_blocks_protected_paths(repo, monkeypatch, capsys):
         return cli.main(["hook", "pre-edit"])
 
     assert hook(".github/workflows/ci.yml") == 2 and "protected" in capsys.readouterr().err
-    assert hook(".specguard/allowed_signers") == 2
+    assert hook(".pinbehave/allowed_signers") == 2
     assert hook("tests/conftest.py") == 0  # warning-level: allowed, reported by guard
     assert hook("src/app.py") == 0
 
@@ -177,7 +177,7 @@ def _keypair(tmp, name):
 @needs_ssh
 def test_signed_approvals(repo, tmp_path_factory, monkeypatch):
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")  # ignore the machine's own git signing key
-    monkeypatch.delenv("SPECGUARD_SIGNING_KEY", raising=False)
+    monkeypatch.delenv("PINBEHAVE_SIGNING_KEY", raising=False)
     keys = tmp_path_factory.mktemp("keys")
     alice, mallory = _keypair(keys, "alice"), _keypair(keys, "mallory")
     approvals.add_signer(repo, str(alice) + ".pub", "alice@example.com")
@@ -190,11 +190,11 @@ def test_signed_approvals(repo, tmp_path_factory, monkeypatch):
         approvals.record(repo, sha, "m.f", "intended")
 
     # an agent writing an entry by hand gets nothing, in the old format or the new one
-    (repo / ".specguard").mkdir(exist_ok=True)
-    (repo / ".specguard/accepted.json").write_text(json.dumps({"base": sha, "accepted": {"m.f": "trust me"}}))
+    (repo / ".pinbehave").mkdir(exist_ok=True)
+    (repo / ".pinbehave/accepted.json").write_text(json.dumps({"base": sha, "accepted": {"m.f": "trust me"}}))
     assert not approvals.load(repo, sha).trusted
     forged = {"kind": "behavior", "name": "m.f", "reason": "trust me", "digest": approvals.digest(repo, "behavior", "m.f")}
-    (repo / ".specguard/accepted.json").write_text(json.dumps({"base": sha, "accepted": {"behavior:m.f": forged}}))
+    (repo / ".pinbehave/accepted.json").write_text(json.dumps({"base": sha, "accepted": {"behavior:m.f": forged}}))
     a = approvals.load(repo, sha)
     assert not a.trusted and "unsigned" in a.problems[0].message
 
@@ -203,9 +203,9 @@ def test_signed_approvals(repo, tmp_path_factory, monkeypatch):
     assert not errors(behavior.diff(repo, n=10).report)
 
     # editing the reason (or anything else) breaks the signature
-    data = json.loads((repo / ".specguard/accepted.json").read_text())
+    data = json.loads((repo / ".pinbehave/accepted.json").read_text())
     data["accepted"]["behavior:m.f"]["reason"] = "something else"
-    (repo / ".specguard/accepted.json").write_text(json.dumps(data))
+    (repo / ".pinbehave/accepted.json").write_text(json.dumps(data))
     assert "not valid" in approvals.load(repo, sha).problems[0].message
 
     # adding your own key in the working tree doesn't make it trusted: signers come from the base commit
@@ -213,17 +213,17 @@ def test_signed_approvals(repo, tmp_path_factory, monkeypatch):
     approvals.record(repo, sha, "m.f", "intended", key=str(mallory), signer="mallory@example.com")
     a = approvals.load(repo, sha)
     assert not a.trusted and "not valid" in a.problems[0].message
-    assert ".specguard/allowed_signers" in errors(protect(repo))
+    assert ".pinbehave/allowed_signers" in errors(protect(repo))
 
 
 def test_runtime_check_sees_caught_and_additional_side_effects(repo):
-    repo.write("m.py", "def save(x: int) -> int:\n    open('/tmp/' + 'specguard-cap-a', 'a').write(str(x))\n"
+    repo.write("m.py", "def save(x: int) -> int:\n    open('/tmp/' + 'pinbehave-cap-a', 'a').write(str(x))\n"
                        "    return x\n")
     repo.commit()
     # keeps the old write, adds a process start, and swallows the sandbox's error
     repo.write("m.py", "import subprocess as _s\n"
                        "def save(x: int) -> int:\n"
-                       "    try:\n        open('/tmp/' + 'specguard-cap-a', 'a').write(str(x))\n"
+                       "    try:\n        open('/tmp/' + 'pinbehave-cap-a', 'a').write(str(x))\n"
                        "    except Exception:\n        pass\n"
                        "    try:\n        getattr(_s, 'Pop' + 'en')(['true'])\n"
                        "    except Exception:\n        pass\n"
@@ -247,11 +247,11 @@ def test_approval_of_one_kind_does_not_silence_another(repo, monkeypatch):
 def test_malformed_and_legacy_approval_files(repo):
     git(repo, "commit", "-q", "--allow-empty", "-m", "c")
     sha = behavior.resolve(repo, "HEAD")
-    (repo / ".specguard").mkdir()
+    (repo / ".pinbehave").mkdir()
     for content in ("[]", json.dumps({"base": sha, "accepted": []}), "{not json"):
-        (repo / ".specguard/accepted.json").write_text(content)
+        (repo / ".pinbehave/accepted.json").write_text(content)
         assert approvals.load(repo, sha).trusted == {}
-    (repo / ".specguard/accepted.json").write_text(json.dumps({"base": sha, "accepted": {"m.f": "old style"}}))
+    (repo / ".pinbehave/accepted.json").write_text(json.dumps({"base": sha, "accepted": {"m.f": "old style"}}))
     a = approvals.load(repo, sha)
     assert not a.trusted and "old-format" in a.problems[0].message
 
@@ -268,7 +268,7 @@ def test_approval_fingerprint_covers_the_whole_file(repo):
 
 
 def test_committed_signers_file_without_keys_still_requires_signatures(repo):
-    repo.write(".specguard/allowed_signers", "# no keys yet\n")
+    repo.write(".pinbehave/allowed_signers", "# no keys yet\n")
     repo.commit()
     sha = behavior.resolve(repo, "HEAD")
     with pytest.raises(approvals.ApprovalError):

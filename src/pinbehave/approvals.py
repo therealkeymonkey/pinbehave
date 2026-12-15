@@ -1,7 +1,7 @@
 """Approvals: how a human says "this flagged change is intended".
 
 Every guard check (behaviour diff, test tampering, new capabilities, protected files) fails until
-the change is fixed or approved. Approvals live in ``.specguard/accepted.json`` so they show up
+the change is fixed or approved. Approvals live in ``.pinbehave/accepted.json`` so they show up
 in code review:
 
     {"base": "<commit sha>",
@@ -19,8 +19,8 @@ comes back. Changes in *other* files the code imports don't stale it.
 Signed approvals
 ----------------
 Anyone who can write files, including a coding agent, can write ``accepted.json``. To stop an
-agent approving its own changes, add trusted SSH public keys to ``.specguard/allowed_signers``
-(``specguard signers add``). Once that file is in the *base* commit:
+agent approving its own changes, add trusted SSH public keys to ``.pinbehave/allowed_signers``
+(``pinbehave signers add``). Once that file is in the *base* commit:
 
 * every approval must carry an SSH signature (``ssh-keygen -Y sign``) by a listed key;
 * the signers list is read from the base commit, never the working tree, so a change can't
@@ -50,9 +50,9 @@ from typing import Any
 from .behavior import GitError, _git
 from .report import WARN, Finding
 
-ACCEPT_FILE = ".specguard/accepted.json"
-SIGNERS_FILE = ".specguard/allowed_signers"
-NAMESPACE = "specguard-approval"
+ACCEPT_FILE = ".pinbehave/accepted.json"
+SIGNERS_FILE = ".pinbehave/allowed_signers"
+NAMESPACE = "pinbehave-approval"
 KINDS = ("behavior", "test", "capability", "file")
 HUMAN_ONLY = ("test", "capability", "file")  # never approvable from a non-interactive session
 
@@ -189,8 +189,8 @@ def _git_config(root: Path, key: str) -> str | None:
 def signing_key(root: Path, explicit: str | None = None) -> str | None:
     if explicit:
         return explicit
-    if os.environ.get("SPECGUARD_SIGNING_KEY"):
-        return os.environ["SPECGUARD_SIGNING_KEY"]
+    if os.environ.get("PINBEHAVE_SIGNING_KEY"):
+        return os.environ["PINBEHAVE_SIGNING_KEY"]
     if _git_config(root, "gpg.format") == "ssh":
         key = _git_config(root, "user.signingkey")
         if key and not key.startswith("key::"):
@@ -260,7 +260,7 @@ def unsigned_notice(a: Approvals) -> Finding | None:
                    f"{len(used)} approval(s) for tests, capabilities or protected files are unsigned "
                    f"({', '.join(used[:3])}{', ...' if len(used) > 3 else ''}); anyone who can write files, "
                    "including an agent, could have written them",
-                   hint="review .specguard/accepted.json, or require signatures with `specguard signers add`")
+                   hint="review .pinbehave/accepted.json, or require signatures with `pinbehave signers add`")
 
 
 def record(root: Path, base_sha: str, name: str, reason: str, *, kind: str | None = None,
@@ -271,9 +271,9 @@ def record(root: Path, base_sha: str, name: str, reason: str, *, kind: str | Non
         raise ApprovalError(f"unknown approval kind {kind!r} (expected one of {', '.join(KINDS)})")
     required = base_signers(root, base_sha) is not None
     entry: dict[str, Any] = {"kind": kind, "name": name, "reason": reason, "digest": digest(root, kind, name)}
-    key = signing_key(root, key) if (required or key or os.environ.get("SPECGUARD_SIGNING_KEY")) else None
+    key = signing_key(root, key) if (required or key or os.environ.get("PINBEHAVE_SIGNING_KEY")) else None
     if required and not key:
-        raise ApprovalError("this repository requires signed approvals: pass --key PATH, set SPECGUARD_SIGNING_KEY, "
+        raise ApprovalError("this repository requires signed approvals: pass --key PATH, set PINBEHAVE_SIGNING_KEY, "
                             "or configure git with gpg.format=ssh and user.signingkey")
     if key:
         entry["signer"] = signer or _git_config(root, "user.email") or ""
@@ -291,7 +291,7 @@ def record(root: Path, base_sha: str, name: str, reason: str, *, kind: str | Non
 
 @contextlib.contextmanager
 def _locked(path: Path) -> Iterator[None]:
-    """Exclusive lock for read-modify-write of files in .specguard/ (no-op on Windows)."""
+    """Exclusive lock for read-modify-write of files in .pinbehave/ (no-op on Windows)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path.parent / ".lock", "w") as lock:
         try:
@@ -318,8 +318,8 @@ def add_signer(root: Path, public_key: str, identity: str) -> Path:
     line = f'{identity} namespaces="{NAMESPACE}" {parts[0]} {parts[1]}\n'
     with _locked(path):
         existing = path.read_text() if path.exists() else (
-            "# Keys trusted to sign specguard approvals. Read from the base commit, so changes here take\n"
-            "# effect only after they are merged. Format: identity namespaces=\"specguard-approval\" key\n")
+            "# Keys trusted to sign pinbehave approvals. Read from the base commit, so changes here take\n"
+            "# effect only after they are merged. Format: identity namespaces=\"pinbehave-approval\" key\n")
         if line not in existing:
             _atomic_write(path, existing.rstrip("\n") + "\n" + line)
     return path

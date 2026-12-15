@@ -78,7 +78,7 @@ class Report:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "tool": "specguard",
+            "tool": "pinbehave",
             "ok": self.ok,
             "specs": self.specs_checked if self.label == "specs" else 0,
             "counts": {self.label: self.specs_checked, **self.extra},
@@ -104,7 +104,7 @@ class Report:
                 lines.append(f"      at {f.location}")
         status = "ok" if self.ok else "FAILED"
         counts = ", ".join(f"{v} {k.replace('_', ' ')}" for k, v in {self.label: self.specs_checked, **self.extra}.items())
-        lines.append(f"specguard: {status} - {counts}, "
+        lines.append(f"pinbehave: {status} - {counts}, "
                      f"{len(self.errors)} errors, {len(self.warnings)} warnings")
         return "\n".join(lines)
 
@@ -130,12 +130,12 @@ def jsonable(v: Any) -> Any:
 
 SCHEMA: dict[str, Any] = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "title": "specguard report",
+    "title": "pinbehave report",
     "type": "object",
     "required": ["tool", "ok", "specs", "errors", "warnings", "findings"],
     "additionalProperties": False,
     "properties": {
-        "tool": {"const": "specguard"},
+        "tool": {"const": "pinbehave"},
         "ok": {"type": "boolean"},
         "specs": {"type": "integer", "minimum": 0},
         "counts": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},

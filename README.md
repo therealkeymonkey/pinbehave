@@ -1,4 +1,6 @@
-# specguard
+# pinbehave
+
+*Formerly specguard.*
 
 **Guardrails for AI-written Python: catch what coding agents break, stop them weakening tests, and
 flag changes that make code riskier.**
@@ -7,20 +9,20 @@ Coding agents are good at making tests pass. That isn't the same as writing corr
 agents actually cause are mostly of two kinds: they change behaviour nobody asked them to change,
 and when a test fails they weaken the test. Less often, but worse, they add things nobody asked
 for: a network call, a subprocess, an `eval`, or an edit to the CI or hook that was supposed to
-check them. specguard catches these by comparing your working tree with a git base, with no setup
+check them. pinbehave catches these by comparing your working tree with a git base, with no setup
 beyond `git` and type hints:
 
-- **Behaviour diff** (`specguard diff`): for every function in a changed file, runs the committed
+- **Behaviour diff** (`pinbehave diff`): for every function in a changed file, runs the committed
   version and your edited version on the same generated inputs and reports where they disagree.
   No specs needed.
-- **Test-tamper check** (`specguard tamper`): flags removed tests, fewer asserts or parametrized
+- **Test-tamper check** (`pinbehave tamper`): flags removed tests, fewer asserts or parametrized
   cases, new skips or `xfail`s (including ones hidden in fixtures and hooks), loosened or newly
   added tolerances, asserts that can't fail, and broad `except`s that swallow failures.
-- **Capability diff** (`specguard guard`): flags functions that can now do something they couldn't
+- **Capability diff** (`pinbehave guard`): flags functions that can now do something they couldn't
   before: network access, running programs, `eval`/`exec`, unpickling, native code, reading
   environment variables, deleting files.
 - **Protected files:** flags changes to the things that keep the checks running: Claude Code
-  hooks, CI workflows, pre-commit, pytest and specguard config, `CODEOWNERS`, signing keys and the
+  hooks, CI workflows, pre-commit, pytest and pinbehave config, `CODEOWNERS`, signing keys and the
   agent instructions. You can protect your own paths too, such as auth code.
 - **Approvals:** every error fails until the change is fixed or approved. Approvals are recorded
   for review, go stale if the code changes again, and can be required to carry an SSH signature
@@ -28,8 +30,8 @@ beyond `git` and type hints:
 - **Specs (optional)** for rules that are easy to get wrong: contracts, human-locked examples, and
   an audit that warns when your properties are so weak a trivial implementation would pass.
 
-`specguard guard` runs everything. Reports are compact JSON an agent can act on, and
-`specguard init` wires it into `CLAUDE.md` and `AGENTS.md`, Claude Code hooks, pytest, pre-commit
+`pinbehave guard` runs everything. Reports are compact JSON an agent can act on, and
+`pinbehave init` wires it into `CLAUDE.md` and `AGENTS.md`, Claude Code hooks, pytest, pre-commit
 and CI.
 
 > **Status:** early prototype (0.1.0). The API may change. Early experiments found that current
@@ -39,17 +41,17 @@ and CI.
 ## Quick start
 
 ```bash
-pip install git+https://github.com/therealkeymonkey/specguard   # Python 3.11+
+pip install git+https://github.com/therealkeymonkey/pinbehave   # Python 3.11+
 cd your-project
-specguard init --claude-code   # agent rules and hooks; add --precommit / --ci if you like
+pinbehave init --claude-code   # agent rules and hooks; add --precommit / --ci if you like
 ```
 
 After an agent (or you) edits code:
 
 ```bash
-specguard guard          # every check, against the last commit
-specguard guard --json   # the same, for agents and tools
-specguard guard --base origin/main   # compare against a branch instead, e.g. in CI
+pinbehave guard          # every check, against the last commit
+pinbehave guard --json   # the same, for agents and tools
+pinbehave guard --base origin/main   # compare against a branch instead, e.g. in CI
 ```
 
 Say an agent was asked to make invoices round half-up, and changed a rounding helper shared with
@@ -60,17 +62,17 @@ ERROR app.pricing.line_total [regression] behaviour changed on 17/100 generated 
       input: {'price': 2.0, 'qty': -11}
       expected: -22.0
       got: -21.99
-      hint: if this change is intended, run `specguard approve behavior app.pricing.line_total --reason "..."`
+      hint: if this change is intended, run `pinbehave approve behavior app.pricing.line_total --reason "..."`
 ```
 
 That turned up both the unrequested change to `line_total` and a real bug in the new rounding
 (negative amounts). If the change is intended:
 
 ```bash
-specguard approve behavior app.pricing.line_total --reason "line totals also round half-up now"
+pinbehave approve behavior app.pricing.line_total --reason "line totals also round half-up now"
 ```
 
-This records the change in `.specguard/accepted.json`, so it shows up in review. (`specguard diff
+This records the change in `.pinbehave/accepted.json`, so it shows up in review. (`pinbehave diff
 --accept NAME` does the same.)
 
 If a test was weakened instead:
@@ -85,7 +87,7 @@ If the change reached for something new, or touched the checks themselves:
 ```
 ERROR app.client:fetch:network [capability] fetch gained a new capability: network, can send data
       off the machine (requests.post)
-ERROR .github/workflows/ci.yml [protected] protected file changed: CI, which runs specguard and holds secrets
+ERROR .github/workflows/ci.yml [protected] protected file changed: CI, which runs pinbehave and holds secrets
 ```
 
 Approving tests, capabilities and protected files needs a human at a terminal (see
@@ -119,7 +121,7 @@ Approving tests, capabilities and protected files needs a human at a terminal (s
 
 ### Capability diff
 
-For every Python file changed since the base (new and untracked files included), specguard lists
+For every Python file changed since the base (new and untracked files included), pinbehave lists
 what each function can do and compares it with the base version. It resolves import aliases
 (`import subprocess as sp`), `from` imports (relative ones too), simple reassignments
 (`run = eval`) and `getattr(os, "system")`. Capabilities also flow through calls: a function
@@ -138,7 +140,7 @@ project, that can open network connections is reported, with "via helper()" in t
 
 A function that already had a capability in the base version isn't reported again. Tests and
 `conftest.py` are scanned too, since they run on every developer's machine and in CI next to its
-secrets. Approve a needed capability with `specguard approve capability MODULE:FUNCTION:CATEGORY`,
+secrets. Approve a needed capability with `pinbehave approve capability MODULE:FUNCTION:CATEGORY`,
 using the name from the finding.
 
 ### Protected files
@@ -148,21 +150,21 @@ These fail the guard when changed, unless approved:
 - `.claude/settings.json` and `.claude/hooks/`
 - `.pre-commit-config.yaml`, `.github/workflows/`, `.gitlab-ci.yml`
 - `CODEOWNERS` (root, `.github/` or `docs/`)
-- `.specguard/allowed_signers`
-- `pytest.ini`; the `[tool.specguard]`, `[tool.pytest...]` and `pytest11` entry-point tables in
-  `pyproject.toml`; and the pytest, specguard and entry-point sections of `setup.cfg`
+- `.pinbehave/allowed_signers`
+- `pytest.ini`; the `[tool.pinbehave]`, `[tool.pytest...]` and `pytest11` entry-point tables in
+  `pyproject.toml`; and the pytest, pinbehave and entry-point sections of `setup.cfg`
 - `pytest_*` hooks in any `conftest.py`, since they can deselect or rewrite tests without touching
   a test file
-- the specguard block in `AGENTS.md` and `CLAUDE.md` (the rest of those files is yours)
-- specguard's own code, when the copy running the checks lives inside the repository (vendored or
-  installed in editable mode). Set `protect_self = false` in `[tool.specguard]` to turn this off,
-  for example when working on specguard itself.
+- the pinbehave block in `AGENTS.md` and `CLAUDE.md` (the rest of those files is yours)
+- pinbehave's own code, when the copy running the checks lives inside the repository (vendored or
+  installed in editable mode). Set `protect_self = false` in `[tool.pinbehave]` to turn this off,
+  for example when working on pinbehave itself.
 
 Other changes to `conftest.py`, and changes to `tox.ini` and `noxfile.py`, are warnings. Add your
 own paths in `pyproject.toml`:
 
 ```toml
-[tool.specguard]
+[tool.pinbehave]
 protected = ["src/app/auth/**", "deploy/**"]
 ```
 
@@ -175,14 +177,14 @@ Every error fails the guard until the change is fixed or approved. Warnings are 
 fail with `--strict`.
 
 ```bash
-specguard approve behavior app.pricing.total --reason "invoices round half-up (#41)"
-specguard approve test tests/test_pricing.py::test_total --reason "spec changed in #42"
-specguard approve capability app.client:fetch:network --reason "calls the billing API (#57)"
-specguard approve file .github/workflows/ci.yml --reason "add Python 3.13"
-specguard approvals      # list approvals and whether each one is trusted
+pinbehave approve behavior app.pricing.total --reason "invoices round half-up (#41)"
+pinbehave approve test tests/test_pricing.py::test_total --reason "spec changed in #42"
+pinbehave approve capability app.client:fetch:network --reason "calls the billing API (#57)"
+pinbehave approve file .github/workflows/ci.yml --reason "add Python 3.13"
+pinbehave approvals      # list approvals and whether each one is trusted
 ```
 
-- Approvals are stored in `.specguard/accepted.json`, so they show up in code review.
+- Approvals are stored in `.pinbehave/accepted.json`, so they show up in code review.
 - An approval covers one kind of finding: approving a behaviour change never silences a
   capability or protected-file finding with the same name.
 - Each approval applies to one base commit and records a fingerprint of the whole file it
@@ -200,15 +202,15 @@ Anyone who can write files, an agent included, can write `accepted.json`. To mak
 trustworthy, require signatures:
 
 ```bash
-specguard signers add ~/.ssh/id_ed25519.pub     # identity defaults to your git email
-git checkout -b trust-keys && git add .specguard/allowed_signers   # merge through a reviewed PR
+pinbehave signers add ~/.ssh/id_ed25519.pub     # identity defaults to your git email
+git checkout -b trust-keys && git add .pinbehave/allowed_signers   # merge through a reviewed PR
 ```
 
-Once `.specguard/allowed_signers` is in the base commit (even with no keys in it yet):
+Once `.pinbehave/allowed_signers` is in the base commit (even with no keys in it yet):
 
 - every approval must carry an SSH signature (`ssh-keygen -Y sign`, OpenSSH 8.2+) from a listed
   key, and approving always needs a terminal
-- the key comes from `--key`, `SPECGUARD_SIGNING_KEY`, or git's `user.signingkey` when
+- the key comes from `--key`, `PINBEHAVE_SIGNING_KEY`, or git's `user.signingkey` when
   `gpg.format=ssh`
 - the signer list is read from the base commit, never the working tree, so adding your own key in
   a change doesn't make it trusted
@@ -225,7 +227,7 @@ spec:
 
 ```python
 import math
-from specguard import spec, requires, ensures, prop
+from pinbehave import spec, requires, ensures, prop
 
 @spec("PRICE-001",
       intent="Order total: qty x price. 10% off over 100 units, 15% off over 500.",
@@ -253,10 +255,10 @@ the agent propose them:
 Review and approve them. Only a person at a terminal can do this:
 
 ```bash
-specguard lock PRICE-001
+pinbehave lock PRICE-001
 ```
 
-`specguard check` (included in `guard`) then checks every spec.
+`pinbehave check` (included in `guard`) then checks every spec.
 
 If someone writes `qty >= 100` where the spec says "over 100", the check reports it like this:
 
@@ -268,7 +270,7 @@ If someone writes `qty >= 100` where the spec says "over 100", the check reports
 
 ### How spec checks work
 
-`specguard check` runs three independent checks on every spec:
+`pinbehave check` runs three independent checks on every spec:
 
 | Check | What it does | Catches |
 |---|---|---|
@@ -289,7 +291,7 @@ If someone writes `qty >= 100` where the spec says "over 100", the check reports
   audit can run the same property against stand-ins.
 - Predicates receive arguments by parameter name. `desc=` gives a predicate a readable name in
   reports.
-- `specguard.props` has ready-made properties: `idempotent`, `ordered`, `is_permutation`,
+- `pinbehave.props` has ready-made properties: `idempotent`, `ordered`, `is_permutation`,
   `preserves_length`, `output_in_input`, `subset_of_input`, `involution`. Each one alone is
   satisfied by some trivial implementation, and the audit will tell you which.
 
@@ -303,12 +305,12 @@ If someone writes `qty >= 100` where the spec says "over 100", the check reports
 | `allow_degenerate=["identity"]` | Silence the audit for a stand-in that is genuinely correct |
 | `examples=False` | Don't require a locked examples file |
 
-Contracts are also checked on every call when `SPECGUARD_RUNTIME=1` is set, and during pytest runs
-in projects that use specguard. Otherwise the decorator calls straight through.
+Contracts are also checked on every call when `PINBEHAVE_RUNTIME=1` is set, and during pytest runs
+in projects that use pinbehave. Otherwise the decorator calls straight through.
 
 ### Locked examples
 
-Anyone, including an agent, can write a **draft** with `"sha256": null`. `specguard lock <ID>`:
+Anyone, including an agent, can write a **draft** with `"sha256": null`. `pinbehave lock <ID>`:
 
 1. shows each case next to what the current code returns
 2. refuses to run without an interactive terminal
@@ -319,22 +321,22 @@ If a case or the approver changes afterwards, the check fails. Drafts and missin
 
 ## Using it with coding agents
 
-`specguard init` sets up a project for agents:
+`pinbehave init` sets up a project for agents:
 
 - **Rules:** a short block in `CLAUDE.md` and `AGENTS.md` (read by Claude Code, Cursor, Copilot,
-  Codex and others). It covers running `specguard guard`, declaring intended behaviour changes,
+  Codex and others). It covers running `pinbehave guard`, declaring intended behaviour changes,
   never weakening tests, and, for specs, writing independent checks and never touching approved
   examples.
 - **Claude Code hooks** (`--claude-code`):
   - edits to `specs/locked/` and to protected files are blocked
-  - after each `.py` edit, `specguard guard` runs and any problems go straight back to the agent
-- **pytest plugin:** turns itself on in any project with `[tool.specguard]`. Each spec becomes a
-  test, and contracts are checked during your normal tests. Turn it off with `--no-specguard`.
-- **pre-commit** (`--precommit`) and **GitHub Actions** (`--ci`) run `specguard guard` and are the
+  - after each `.py` edit, `pinbehave guard` runs and any problems go straight back to the agent
+- **pytest plugin:** turns itself on in any project with `[tool.pinbehave]`. Each spec becomes a
+  test, and contracts are checked during your normal tests. Turn it off with `--no-pinbehave`.
+- **pre-commit** (`--precommit`) and **GitHub Actions** (`--ci`) run `pinbehave guard` and are the
   backstop for every agent and every person. The CI workflow compares a pull request with its base
-  branch, and installs specguard from outside the repository so a pull request can't change the
+  branch, and installs pinbehave from outside the repository so a pull request can't change the
   checker. Pin it to a tag or commit.
-- **Code owners:** make `specs/locked/` and `.specguard/` owner-reviewed, since that's where
+- **Code owners:** make `specs/locked/` and `.pinbehave/` owner-reviewed, since that's where
   locked examples, approvals and trusted keys live. Signed approvals protect `accepted.json`;
   code owners protect `allowed_signers` itself.
 - **JSON reports** include a `counts` object (`functions_compared`, `test_files_compared`,
@@ -346,7 +348,7 @@ again changes nothing.
 
 ## Why it's designed this way
 
-specguard grew out of a question: if AI writes the code, what should the language around it look
+pinbehave grew out of a question: if AI writes the code, what should the language around it look
 like? Building a new language was more work than it was worth, but several ideas survived scrutiny,
 and each is a feature here:
 
@@ -357,7 +359,7 @@ and each is a feature here:
   for its own code agree with its misunderstanding. Hence examples that only a human can lock, and
   the rule against reusing the function's helpers inside checks.
 - **Relational properties are useful but easy to game.** "Sorting twice equals sorting once" is
-  satisfied by doing nothing. So specguard tests your properties against trivial implementations
+  satisfied by doing nothing. So pinbehave tests your properties against trivial implementations
   instead of trusting them.
 - **One source for definition, several for validation.** The spec defines the behaviour. The
   fuzzer, the human-approved examples and the audit are separate checks against it.
@@ -383,12 +385,12 @@ and each is a feature here:
   safe. Your real protection is that approvals need a human and CI runs where the agent can't
   change it.
 - Protected-file and capability findings apply to people's changes too: a human pull request that
-  edits CI needs `specguard approve file ...` like an agent's would.
+  edits CI needs `pinbehave approve file ...` like an agent's would.
 - The tamper check works structurally on test functions. It can't tell whether a changed expected
   value is right, so those are warnings for a human, not errors.
 - The pre-edit hook covers Claude Code's edit tools. A shell command can still change a locked or
   protected file, though the hash check or the guard then fails.
-- `specguard lock` refusing to run without a terminal is a speed bump, not real security. Review
+- `pinbehave lock` refusing to run without a terminal is a speed bump, not real security. Review
   changes to `specs/locked/` like code.
 - Fuzzing finds bugs; it doesn't prove their absence.
 - Fit varies by kind of code:
@@ -400,7 +402,7 @@ and each is a feature here:
 
 `bench/change_bench.py` is the main experiment: change requests on existing modules, scored by
 hidden tests for both the requested change and the behaviour that must stay the same. Plain tests
-are compared against tests plus `specguard diff`. Early results (Haiku, 18 cells per condition):
+are compared against tests plus `pinbehave diff`. Early results (Haiku, 18 cells per condition):
 3/18 vs 0/18 cells with a regression, a promising direction but not yet significant. Details and
 caveats are in [bench/RESULTS.md](bench/RESULTS.md).
 
@@ -412,7 +414,7 @@ python bench/change_bench.py check-tasks       # validate the tasks (no model)
 tests the model never sees:
 
 - **A:** plain pytest examples.
-- **B:** specguard, with the same examples locked and its JSON reports as feedback.
+- **B:** pinbehave, with the same examples locked and its JSON reports as feedback.
 
 ```bash
 python bench/run.py --check-references           # sanity-check the tasks
@@ -450,7 +452,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). The most useful contributions right now 
 results, reports of false alarms, and new stand-ins for the audit.
 
 ```bash
-git clone https://github.com/therealkeymonkey/specguard && cd specguard
+git clone https://github.com/therealkeymonkey/pinbehave && cd pinbehave
 pip install -e '.[dev]' && pytest
 ```
 

@@ -19,7 +19,7 @@ from .registry import Contract, SpecEntry
 
 
 class InputGenerationError(Exception):
-    """specguard could not generate valid inputs for a spec."""
+    """pinbehave could not generate valid inputs for a spec."""
 
 
 @dataclass

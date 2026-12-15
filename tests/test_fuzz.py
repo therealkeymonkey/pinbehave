@@ -1,9 +1,9 @@
 import pytest
 from hypothesis import strategies as st
 
-from specguard import ensures, prop, requires, spec
-from specguard import registry
-from specguard.fuzz import InputGenerationError, find_counterexample
+from pinbehave import ensures, prop, requires, spec
+from pinbehave import registry
+from pinbehave.fuzz import InputGenerationError, find_counterexample
 
 
 def test_finds_and_shrinks_violation():

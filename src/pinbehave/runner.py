@@ -50,13 +50,13 @@ def _py_files(path: Path) -> Iterable[Path]:
 
 
 def default_targets(cfg: Config) -> list[str]:
-    """[tool.specguard] modules, or the whole project when that list is empty."""
+    """[tool.pinbehave] modules, or the whole project when that list is empty."""
     return list(cfg.modules) or [str(cfg.root)]
 
 
 def import_targets(cfg: Config, targets: Iterable[str]) -> list[Finding]:
     """Import modules (dotted names) or .py files/directories so their specs register.
-    Files are only imported if they mention specguard, to avoid running scripts."""
+    Files are only imported if they mention pinbehave, to avoid running scripts."""
     root = str(cfg.root)
     if root not in sys.path:
         sys.path.insert(0, root)
@@ -72,7 +72,7 @@ def import_targets(cfg: Config, targets: Iterable[str]) -> list[Finding]:
                     text = f.read_text(errors="ignore")
                 except OSError:
                     continue
-                if "specguard" in text or "@spec(" in text:
+                if "pinbehave" in text or "@spec(" in text:
                     names.append(_module_name(f, cfg.root))
         else:
             names = [t]
@@ -121,7 +121,7 @@ def example_findings(entry: SpecEntry, cfg: Config) -> list[Finding]:
             return []
         return [Finding(ERROR, entry.id, "lock", f"no locked examples at {rel}",
                         hint=(f"write a draft there with a few input/expected cases and \"sha256\": null, "
-                              f"then ask a human to review and run `specguard lock {entry.id}`"))]
+                              f"then ask a human to review and run `pinbehave lock {entry.id}`"))]
     try:
         lf = lockfile.load(path)
     except lockfile.LockFileError as e:
@@ -134,11 +134,11 @@ def example_findings(entry: SpecEntry, cfg: Config) -> list[Finding]:
         return [Finding(ERROR, entry.id, "lock",
                         f"{rel} changed after it was approved by {lf.approved_by}; its cases are not trusted",
                         hint=("do not edit locked examples. Restore the file (e.g. git checkout) or, if a "
-                              "case is genuinely wrong, ask a human to fix it and re-run `specguard lock`"))]
+                              "case is genuinely wrong, ask a human to fix it and re-run `pinbehave lock`"))]
     out: list[Finding] = []
     if status == lockfile.DRAFT:
         out.append(Finding(ERROR, entry.id, "lock", f"examples in {rel} are a draft awaiting human approval",
-                           hint=f"ask a human to review the cases and run `specguard lock {entry.id}`"))
+                           hint=f"ask a human to review the cases and run `pinbehave lock {entry.id}`"))
     for r in run_cases(entry.fn, lf.cases):
         if r.passed:
             continue
@@ -217,7 +217,7 @@ def run(cfg: Config, targets: Iterable[str] | None = None, *, spec_ids: Iterable
             ERROR, "<project>", "setup", "no @spec functions found in "
             + ("the project" if targets == [str(cfg.root)] else ", ".join(targets)),
             hint=("add @spec to the functions with real logic, or list their modules under "
-                  "[tool.specguard] modules in pyproject.toml")))
+                  "[tool.pinbehave] modules in pyproject.toml")))
     for missing in sorted(wanted - {e.id for e in entries}):
         report.findings.append(Finding(ERROR, missing, "setup", "no spec registered with this id"))
     for entry in entries:

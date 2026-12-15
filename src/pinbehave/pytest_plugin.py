@@ -1,7 +1,7 @@
 """pytest plugin: one test item per spec, runtime contract checks during tests.
 
-Active automatically in projects whose pyproject.toml has ``[tool.specguard]``
-(or with ``--specguard``); turn off with ``--no-specguard``.
+Active automatically in projects whose pyproject.toml has ``[tool.pinbehave]``
+(or with ``--pinbehave``); turn off with ``--no-pinbehave``.
 """
 
 from __future__ import annotations
@@ -20,16 +20,16 @@ _STATE_KEY = pytest.StashKey[dict[str, Any]]()
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
-    group = parser.getgroup("specguard")
-    group.addoption("--specguard", action="store_true", help="run specguard checks as test items")
-    group.addoption("--no-specguard", action="store_true", help="disable specguard checks")
-    group.addoption("--specguard-json", metavar="PATH", help="write the specguard JSON report to PATH")
+    group = parser.getgroup("pinbehave")
+    group.addoption("--pinbehave", action="store_true", help="run pinbehave checks as test items")
+    group.addoption("--no-pinbehave", action="store_true", help="disable pinbehave checks")
+    group.addoption("--pinbehave-json", metavar="PATH", help="write the pinbehave JSON report to PATH")
 
 
 def _enabled(config: pytest.Config, cfg: sg_config.Config) -> bool:
-    if config.getoption("--no-specguard"):
+    if config.getoption("--no-pinbehave"):
         return False
-    return bool(config.getoption("--specguard") or cfg.enabled)
+    return bool(config.getoption("--pinbehave") or cfg.enabled)
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -94,9 +94,9 @@ def pytest_collection_modifyitems(session: pytest.Session, config: pytest.Config
     cfg = state["cfg"]
     problems = runner.import_targets(cfg, runner.default_targets(cfg))
     if problems:
-        items.append(SpecItem.from_parent(session, name="specguard[import]", entry=None, setup_findings=problems))
+        items.append(SpecItem.from_parent(session, name="pinbehave[import]", entry=None, setup_findings=problems))
     for entry in registry.all_specs():
-        items.append(SpecItem.from_parent(session, name=f"specguard[{entry.id}]", entry=entry))
+        items.append(SpecItem.from_parent(session, name=f"pinbehave[{entry.id}]", entry=entry))
 
 
 def pytest_terminal_summary(terminalreporter: Any, exitstatus: int, config: pytest.Config) -> None:
@@ -105,7 +105,7 @@ def pytest_terminal_summary(terminalreporter: Any, exitstatus: int, config: pyte
         return
     warns = state["report"].warnings
     if warns:
-        terminalreporter.section("specguard warnings")
+        terminalreporter.section("pinbehave warnings")
         terminalreporter.write_line(Report(findings=warns).to_text().rsplit("\n", 1)[0])
 
 
@@ -113,6 +113,6 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     state = session.config.stash.get(_STATE_KEY, None)
     if not state or not state["enabled"]:
         return
-    path = session.config.getoption("--specguard-json")
+    path = session.config.getoption("--pinbehave-json")
     if path:
         Path(path).write_text(state["report"].to_json(indent=2) + "\n")

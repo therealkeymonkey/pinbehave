@@ -1,4 +1,4 @@
-"""Subprocess worker for `specguard diff`. Not a public API.
+"""Subprocess worker for `pinbehave diff`. Not a public API.
 
 Runs one version of one module in a sandbox-ish process:
 - an audit hook blocks writes outside a temp dir, deletes, renames, subprocesses and sockets;
@@ -6,7 +6,7 @@ Runs one version of one module in a sandbox-ish process:
 - results go back as JSON-safe canonical values, never as pickles, so the parent never
   deserialises objects produced by the code under test.
 
-    python -m specguard._diff_worker REQUEST.json RESPONSE.json
+    python -m pinbehave._diff_worker REQUEST.json RESPONSE.json
 """
 
 from __future__ import annotations
@@ -179,7 +179,7 @@ def public_functions(mod: Any) -> dict[str, Callable[..., Any]]:
             continue
         if getattr(obj, "__module__", None) != mod.__name__:
             continue
-        out[name] = getattr(obj, "__specguard_raw__", obj)
+        out[name] = getattr(obj, "__pinbehave_raw__", obj)
     return out
 
 
@@ -300,11 +300,11 @@ def sample_inputs(fn: Callable[..., Any], wrapper: Callable[..., Any], n: int,
                   literals: list[Any] | None = None, cap: int = 400) -> list[dict[str, Any]]:
     from hypothesis import HealthCheck, Phase, Verbosity, given, settings
 
-    from specguard.contracts import holds
-    from specguard.fuzz import input_strategy
-    from specguard.registry import SpecEntry
+    from pinbehave.contracts import holds
+    from pinbehave.fuzz import input_strategy
+    from pinbehave.registry import SpecEntry
 
-    entry = getattr(wrapper, "__specguard_entry__", None) or SpecEntry(id="diff", intent="diff", fn=fn)
+    entry = getattr(wrapper, "__pinbehave_entry__", None) or SpecEntry(id="diff", intent="diff", fn=fn)
     strategy = input_strategy(entry)
     found: list[dict[str, Any]] = []
 
