@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import textwrap
 import uuid
@@ -65,3 +66,30 @@ def project(tmp_path, monkeypatch):
     p = Project(tmp_path)
     yield p
     sys.modules.pop(p.module, None)
+
+
+# ------------------------------------------------------------------ git repos (diff, tamper, safety tests)
+
+def git(root: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+
+
+class Repo(type(Path())):  # a Path with helpers
+    def write(self, rel: str, code: str) -> None:
+        p = self / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(textwrap.dedent(code))
+
+    def commit(self) -> None:
+        git(self, "add", "-A")
+        git(self, "commit", "-qm", "c")
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "config", "user.email", "t@t")
+    git(tmp_path, "config", "user.name", "t")
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\nversion='0'\n")
+    return Repo(tmp_path)

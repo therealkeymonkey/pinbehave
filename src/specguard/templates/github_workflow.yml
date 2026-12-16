@@ -10,7 +10,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e . "specguard @ git+https://github.com/therealkeymonkey/specguard"
+      # Install specguard from outside the repository and pin it (a tag or commit), so a pull request
+      # can't change the checker that checks it.
+      - run: pip install -e . "specguard @ git+https://github.com/therealkeymonkey/specguard@main"
       - name: specguard guard
         run: |
           if [ -n "${{ github.base_ref }}" ]; then BASE="origin/${{ github.base_ref }}"; else BASE="${{ github.event.before }}"; fi

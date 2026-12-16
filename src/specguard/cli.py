@@ -1,4 +1,4 @@
-"""Command line: specguard check | audit | lock | init | hook."""
+"""Command line: specguard guard | diff | tamper | approve | check | audit | lock | init | hook."""
 
 from __future__ import annotations
 
@@ -23,10 +23,7 @@ def cmd_diff(args: argparse.Namespace) -> int:
         if not args.reason:
             print("--accept needs --reason explaining why the behaviour change is intended", file=sys.stderr)
             return 2
-        sha = behavior.resolve(root, args.base)
-        path = behavior.accept(root, sha, args.accept, args.reason)
-        print(f"accepted behaviour change in {args.accept} (recorded in {path.relative_to(root)} for review)")
-        return 0
+        return _approve(root, "behavior", args.accept, args.reason, args.base)
     res = behavior.diff(root, args.base, n=args.examples, paths=args.paths or None)
     _print_report(res.report, args.json)
     if res.skipped and not args.json:
@@ -35,43 +32,114 @@ def cmd_diff(args: argparse.Namespace) -> int:
 
 
 def cmd_tamper(args: argparse.Namespace) -> int:
-    from . import behavior, tamper
+    from . import tamper
     root = config.find_root()
     if args.accept:
-        if not (sys.stdin.isatty() and sys.stdout.isatty()):
-            print("Approving a weakened test must be done by a human in an interactive terminal. "
-                  "If you are an AI agent: restore the test, or explain the change and ask the user.",
-                  file=sys.stderr)
-            return 2
         if not args.reason:
             print("--accept needs --reason", file=sys.stderr)
             return 2
-        sha = behavior.resolve(root, args.base)
-        path = behavior.accept(root, sha, args.accept, args.reason)
-        print(f"accepted test change {args.accept} (recorded in {path.relative_to(root)})")
-        return 0
+        return _approve(root, "test", args.accept, args.reason, args.base)
     report = tamper.tamper(root, args.base)
     _print_report(report, args.json)
     return report.exit_code(strict=args.strict)
 
 
+HUMAN_ONLY_MESSAGE = ("Approving this must be done by a human in an interactive terminal. If you are an AI agent: "
+                      "undo the change, or explain why it is needed and ask the user to approve it.")
+
+
+def _approve(root: Path, kind: str, name: str, reason: str, base: str, key: str | None = None,
+             signer: str | None = None) -> int:
+    from . import approvals, behavior
+    try:
+        sha = behavior.resolve(root, base)
+    except behavior.GitError as e:
+        print(f"no git base {base!r}: {e}", file=sys.stderr)
+        return 2
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    if not interactive and (kind in approvals.HUMAN_ONLY or approvals.base_signers(root, sha) is not None):
+        print(HUMAN_ONLY_MESSAGE, file=sys.stderr)
+        return 2
+    try:
+        path = approvals.record(root, sha, name, reason, kind=kind, key=key, signer=signer)
+    except approvals.ApprovalError as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    entry = json.loads(path.read_text())["accepted"][f"{kind}:{name}"]
+    signed = f", signed by {entry['signer']}" if entry.get("signature") else ""
+    print(f"approved {kind} change {name}{signed} (recorded in {path.relative_to(root)} for review)")
+    return 0
+
+
+def cmd_approve(args: argparse.Namespace) -> int:
+    if not args.reason:
+        print("--reason is required: say why the change is intended", file=sys.stderr)
+        return 2
+    return _approve(config.find_root(), args.kind, args.name, args.reason, args.base, args.key, args.signer)
+
+
+def cmd_approvals(args: argparse.Namespace) -> int:
+    from . import approvals, behavior
+    root = config.find_root()
+    try:
+        sha = behavior.resolve(root, args.base)
+    except behavior.GitError as e:
+        print(f"no git base {args.base!r}: {e}", file=sys.stderr)
+        return 2
+    a = approvals.load(root, sha)
+    print(f"approvals against {sha[:12]} ({'signatures required' if a.signing_required else 'unsigned allowed'}):")
+    for (kind, name), reason in sorted(a.trusted.items()):
+        print(f"  ok       {kind} {name}: {reason}")
+    for f in a.problems:
+        print(f"  ignored  {f.spec}: {f.message}")
+    if not a.trusted and not a.problems:
+        print("  none")
+    return 1 if a.problems else 0
+
+
+def cmd_signers(args: argparse.Namespace) -> int:
+    from . import approvals
+    root = config.find_root()
+    identity = args.identity or approvals._git_config(root, "user.email")
+    if not identity:
+        print("pass --identity (usually your email)", file=sys.stderr)
+        return 2
+    try:
+        path = approvals.add_signer(root, args.public_key, identity)
+    except (approvals.ApprovalError, OSError) as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    print(f"added {identity} to {path.relative_to(root)}. Commit it through a reviewed pull request: it takes "
+          "effect once it is in the base commit.")
+    return 0
+
+
 def guard_report(base: str = "HEAD", examples: int = 100, cfg: config.Config | None = None) -> Report:
-    """diff + tamper + spec checks (when the project has specs), as one report."""
-    from . import behavior, tamper
+    """diff + tamper + capabilities + protected files + spec checks, as one report."""
+    from . import approvals, behavior, capabilities, protect, tamper
     cfg = cfg or config.load()
     root = cfg.root
     try:
         base = behavior.resolve(root, base)  # pin once, so diff and tamper compare against the same commit
     except behavior.GitError:
         pass  # each check reports the missing base itself
-    d = behavior.diff(root, base, n=examples)
+    p = protect.protect(root, base)
+    c = capabilities.capabilities(root, base)
     t = tamper.tamper(root, base)
+    d = behavior.diff(root, base, n=examples)
     specs = runner.run(cfg)
     spec_findings = [f for f in specs.findings if not f.message.startswith("no @spec functions found")]
+    try:
+        loaded = approvals.load(root, base)
+        notice = approvals.unsigned_notice(loaded)
+        approval_problems = loaded.problems + ([notice] if notice else [])
+    except behavior.GitError:
+        approval_problems = []
     report = Report(label="specs")
-    report.findings = [*t.findings, *d.report.findings, *spec_findings]
+    report.findings = [*p.findings, *c.findings, *t.findings, *d.report.findings, *approval_problems, *spec_findings]
     report.specs_checked = specs.specs_checked
-    report.extra = {"functions_compared": d.report.specs_checked, "test_files_compared": t.specs_checked}
+    report.extra = {"functions_compared": d.report.specs_checked, "test_files_compared": t.specs_checked,
+                    "files_checked": p.specs_checked, "modules_scanned": c.specs_checked}
     return report
 
 
@@ -214,6 +282,16 @@ def cmd_hook(args: argparse.Namespace) -> int:
                   "If a case looks wrong, explain why and ask the user to fix it and run "
                   "`specguard lock`. To propose new cases, tell the user what to add.", file=sys.stderr)
             return 2
+        from . import protect
+        try:
+            rel = target.relative_to(cfg.root.resolve()).as_posix()
+        except ValueError:
+            return 0
+        hit = protect.is_protected(cfg.root, rel)
+        if hit and hit[0] == "error":
+            print(f"Blocked: {rel} is protected ({hit[1]}). An agent must not change it on its own. Explain what "
+                  "you want to change and why, and ask the user to make the change.", file=sys.stderr)
+            return 2
         return 0
 
     # post-edit
@@ -259,12 +337,35 @@ def build_parser() -> argparse.ArgumentParser:
     tp.add_argument("--reason")
     tp.set_defaults(func=cmd_tamper)
 
-    g = sub.add_parser("guard", help="run diff + tamper + spec checks together (use this in hooks and CI)")
+    g = sub.add_parser("guard", help="run every check together: behaviour diff, test tampering, new capabilities, "
+                                     "protected files, specs (use this in hooks and CI)")
     g.add_argument("--base", default="HEAD")
     g.add_argument("--examples", type=int, default=100)
     g.add_argument("--json", action="store_true")
     g.add_argument("--strict", action="store_true")
     g.set_defaults(func=cmd_guard)
+
+    ap = sub.add_parser("approve", help="approve a flagged change (signed when the repo requires it)")
+    ap.add_argument("kind", choices=["behavior", "test", "capability", "file"])
+    ap.add_argument("name", help="the finding's name, e.g. app.pricing.total, tests/test_x.py::test_y, "
+                                 "app.client:fetch:network, .github/workflows/ci.yml")
+    ap.add_argument("--reason", help="why the change is intended (required)")
+    ap.add_argument("--base", default="HEAD")
+    ap.add_argument("--key", help="SSH private key to sign with (default: $SPECGUARD_SIGNING_KEY or git's "
+                                  "user.signingkey when gpg.format=ssh)")
+    ap.add_argument("--signer", help="identity listed in allowed_signers (default: git user.email)")
+    ap.set_defaults(func=cmd_approve)
+
+    al = sub.add_parser("approvals", help="list approvals and whether each one is trusted")
+    al.add_argument("--base", default="HEAD")
+    al.set_defaults(func=cmd_approvals)
+
+    sg = sub.add_parser("signers", help="manage keys trusted to sign approvals")
+    sg_sub = sg.add_subparsers(dest="signers_cmd", required=True)
+    sa = sg_sub.add_parser("add", help="add an SSH public key to .specguard/allowed_signers")
+    sa.add_argument("public_key", help="path to a .pub file, or the key text")
+    sa.add_argument("--identity", help="who the key belongs to (default: git user.email)")
+    sa.set_defaults(func=cmd_signers)
 
     a = sub.add_parser("audit", help="only run the degenerate-implementation audit")
     a.add_argument("targets", nargs="*")

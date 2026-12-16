@@ -1,23 +1,36 @@
 # specguard
 
-**Guardrails for AI-written Python: catch what coding agents break, and stop them weakening tests.**
+**Guardrails for AI-written Python: catch what coding agents break, stop them weakening tests, and
+flag changes that make code riskier.**
 
 Coding agents are good at making tests pass. That isn't the same as writing correct code. The bugs
 agents actually cause are mostly of two kinds: they change behaviour nobody asked them to change,
-and when a test fails they weaken the test. specguard catches both, with no setup beyond
-`git` and type hints:
+and when a test fails they weaken the test. Less often, but worse, they add things nobody asked
+for: a network call, a subprocess, an `eval`, or an edit to the CI or hook that was supposed to
+check them. specguard catches these by comparing your working tree with a git base, with no setup
+beyond `git` and type hints:
 
 - **Behaviour diff** (`specguard diff`): for every function in a changed file, runs the committed
   version and your edited version on the same generated inputs and reports where they disagree.
-  Intended changes are recorded explicitly, so a reviewer sees them. No specs needed.
-- **Test-tamper check** (`specguard tamper`): compares changed test files with the committed
-  version and flags removed tests, fewer asserts, new skips or `xfail`s, loosened tolerances,
-  asserts that can't fail, and broad `except`s that swallow failures.
+  No specs needed.
+- **Test-tamper check** (`specguard tamper`): flags removed tests, fewer asserts or parametrized
+  cases, new skips or `xfail`s (including ones hidden in fixtures and hooks), loosened or newly
+  added tolerances, asserts that can't fail, and broad `except`s that swallow failures.
+- **Capability diff** (`specguard guard`): flags functions that can now do something they couldn't
+  before: network access, running programs, `eval`/`exec`, unpickling, native code, reading
+  environment variables, deleting files.
+- **Protected files:** flags changes to the things that keep the checks running: Claude Code
+  hooks, CI workflows, pre-commit, pytest and specguard config, `CODEOWNERS`, signing keys and the
+  agent instructions. You can protect your own paths too, such as auth code.
+- **Approvals:** every error fails until the change is fixed or approved. Approvals are recorded
+  for review, go stale if the code changes again, and can be required to carry an SSH signature
+  from a trusted key, so an agent can't approve its own changes.
 - **Specs (optional)** for rules that are easy to get wrong: contracts, human-locked examples, and
   an audit that warns when your properties are so weak a trivial implementation would pass.
 
-`specguard guard` runs all three. Reports are compact JSON an agent can act on, and `specguard init`
-wires it into `CLAUDE.md` and `AGENTS.md`, Claude Code hooks, pytest, pre-commit and CI.
+`specguard guard` runs everything. Reports are compact JSON an agent can act on, and
+`specguard init` wires it into `CLAUDE.md` and `AGENTS.md`, Claude Code hooks, pytest, pre-commit
+and CI.
 
 > **Status:** early prototype (0.1.0). The API may change. Early experiments found that current
 > models rarely get a single, clearly specified function wrong, so the focus is now on catching
@@ -34,7 +47,7 @@ specguard init --claude-code   # agent rules and hooks; add --precommit / --ci i
 After an agent (or you) edits code:
 
 ```bash
-specguard guard          # behaviour diff + test-tamper check + specs, against the last commit
+specguard guard          # every check, against the last commit
 specguard guard --json   # the same, for agents and tools
 specguard guard --base origin/main   # compare against a branch instead, e.g. in CI
 ```
@@ -47,17 +60,18 @@ ERROR app.pricing.line_total [regression] behaviour changed on 17/100 generated 
       input: {'price': 2.0, 'qty': -11}
       expected: -22.0
       got: -21.99
-      hint: if this change is intended, run `specguard diff --accept app.pricing.line_total --reason "..."`
+      hint: if this change is intended, run `specguard approve behavior app.pricing.line_total --reason "..."`
 ```
 
 That turned up both the unrequested change to `line_total` and a real bug in the new rounding
 (negative amounts). If the change is intended:
 
 ```bash
-specguard diff --accept app.pricing.line_total --reason "line totals also round half-up now"
+specguard approve behavior app.pricing.line_total --reason "line totals also round half-up now"
 ```
 
-This records the change in `.specguard/accepted.json`, so it shows up in review.
+This records the change in `.specguard/accepted.json`, so it shows up in review. (`specguard diff
+--accept NAME` does the same.)
 
 If a test was weakened instead:
 
@@ -66,22 +80,143 @@ ERROR tests/test_pricing.py::test_total [tamper] tolerance loosened: math.isclos
 ERROR tests/test_pricing.py::test_refund [tamper] test is now skipped or marked xfail
 ```
 
-Approving a weakened test (`specguard tamper --accept ...`) needs a human at a terminal.
+If the change reached for something new, or touched the checks themselves:
+
+```
+ERROR app.client:fetch:network [capability] fetch gained a new capability: network, can send data
+      off the machine (requests.post)
+ERROR .github/workflows/ci.yml [protected] protected file changed: CI, which runs specguard and holds secrets
+```
+
+Approving tests, capabilities and protected files needs a human at a terminal (see
+[Approvals](#approvals)).
 
 ### How the behaviour diff works
 
 - **Which files:** Python files changed since the base (default `HEAD`; uncommitted edits
-  included). Test files are left to the tamper check.
-- **Which functions:** public, top-level functions in those files. New functions are skipped, since
-  there's nothing to regress. Removed functions and changed signatures are reported as warnings.
+  included). Test files are left to the tamper check. Deleted and renamed modules are reported, and
+  renamed modules are still compared against their old name.
+- **Which functions:** public, top-level functions in those files, including generators (their
+  first 1,000 items are compared). New functions are skipped, since there's nothing to regress.
+  Async functions are listed as not compared for now. Removed functions and changed signatures,
+  including changed default values or parameter kinds, are reported as warnings.
 - **Inputs:** generated from type hints, or from a function's `@spec` strategies if it has one.
-  Functions without hints are listed as not compared.
+  They're seeded with the literal arguments your tests pass to the function and the constants in
+  both versions of the module, then mutated, so narrow changes (one prefix, one threshold) are
+  still hit. Functions without hints are reported as not compared.
 - **Running both versions:** each version runs in its own subprocess, the base version from a
-  clean export of the base commit. Writes outside a temp folder, deletes, subprocesses and
-  network calls are blocked. Functions that try them, or that return different results on repeat
-  calls, are skipped and listed. Results come back as plain JSON, never pickles.
-- **Comparing:** floats compare with a small tolerance, and `0` equals `0.0`. The report shows the
+  clean export of the base commit. The subprocess gets a minimal environment, so secrets in your
+  shell never reach the code. Writes, renames, links and deletes outside a temp folder,
+  subprocesses and network calls are blocked. Functions that try them, or that return different
+  results on repeat calls, are reported as not compared. If the current version attempts a side
+  effect the base version never did, that's reported as a new capability. Results come back as
+  plain JSON, never pickles.
+- **Comparing:** floats compare with a small tolerance, and `0` equals `0.0`. Changes to the
+  arguments in place (an edited list or dict) count as a behaviour change. The report shows the
   simplest input that differs.
+
+## Risky changes
+
+### Capability diff
+
+For every Python file changed since the base (new and untracked files included), specguard lists
+what each function can do and compares it with the base version. It resolves import aliases
+(`import subprocess as sp`), `from` imports (relative ones too), simple reassignments
+(`run = eval`) and `getattr(os, "system")`. Capabilities also flow through calls: a function
+that newly calls a helper in the same module, or a function imported from another module in the
+project, that can open network connections is reported, with "via helper()" in the finding.
+
+| Capability | Examples | Level in code | Level in tests |
+|---|---|---|---|
+| network | `socket`, `requests`, `httpx`, `urllib.request`, `boto3` | error | error |
+| process | `subprocess`, `os.system`, `os.exec*`, `pty`, `multiprocessing` | error | warning |
+| dynamic code | `eval`, `exec`, `compile`, `__import__`, `importlib.import_module`, including `eval` passed as a value | error | error |
+| unsafe deserialization | `pickle`, `marshal`, `shelve`, `yaml.load` without `SafeLoader`/`BaseLoader`, `torch.load` without `weights_only=True` | error | error |
+| native code | `ctypes`, `cffi` | error | error |
+| environment | `os.environ`, `os.getenv` | warning | warning |
+| file deletion | `os.remove`, `shutil.rmtree`, `Path.unlink` | warning | warning |
+
+A function that already had a capability in the base version isn't reported again. Tests and
+`conftest.py` are scanned too, since they run on every developer's machine and in CI next to its
+secrets. Approve a needed capability with `specguard approve capability MODULE:FUNCTION:CATEGORY`,
+using the name from the finding.
+
+### Protected files
+
+These fail the guard when changed, unless approved:
+
+- `.claude/settings.json` and `.claude/hooks/`
+- `.pre-commit-config.yaml`, `.github/workflows/`, `.gitlab-ci.yml`
+- `CODEOWNERS` (root, `.github/` or `docs/`)
+- `.specguard/allowed_signers`
+- `pytest.ini`; the `[tool.specguard]`, `[tool.pytest...]` and `pytest11` entry-point tables in
+  `pyproject.toml`; and the pytest, specguard and entry-point sections of `setup.cfg`
+- `pytest_*` hooks in any `conftest.py`, since they can deselect or rewrite tests without touching
+  a test file
+- the specguard block in `AGENTS.md` and `CLAUDE.md` (the rest of those files is yours)
+- specguard's own code, when the copy running the checks lives inside the repository (vendored or
+  installed in editable mode). Set `protect_self = false` in `[tool.specguard]` to turn this off,
+  for example when working on specguard itself.
+
+Other changes to `conftest.py`, and changes to `tox.ini` and `noxfile.py`, are warnings. Add your
+own paths in `pyproject.toml`:
+
+```toml
+[tool.specguard]
+protected = ["src/app/auth/**", "deploy/**"]
+```
+
+The protected list is read from the base commit, so a change can't unprotect itself. The Claude
+Code pre-edit hook blocks agent edits to protected paths before they happen.
+
+## Approvals
+
+Every error fails the guard until the change is fixed or approved. Warnings are printed but only
+fail with `--strict`.
+
+```bash
+specguard approve behavior app.pricing.total --reason "invoices round half-up (#41)"
+specguard approve test tests/test_pricing.py::test_total --reason "spec changed in #42"
+specguard approve capability app.client:fetch:network --reason "calls the billing API (#57)"
+specguard approve file .github/workflows/ci.yml --reason "add Python 3.13"
+specguard approvals      # list approvals and whether each one is trusted
+```
+
+- Approvals are stored in `.specguard/accepted.json`, so they show up in code review.
+- An approval covers one kind of finding: approving a behaviour change never silences a
+  capability or protected-file finding with the same name.
+- Each approval applies to one base commit and records a fingerprint of the whole file it
+  approved. If the file changes again, including helpers, constants, fixtures or markers outside
+  the approved function, the approval goes stale and the finding comes back.
+- Agents may declare intended behaviour changes themselves (that's how they tell a reviewer what
+  they meant to change). Approving tests, capabilities and protected files needs an interactive
+  terminal. That's only a speed bump: an agent running in a real terminal passes it. Signed
+  approvals are the real control, and until you set them up the guard warns whenever it relies on
+  an unsigned approval for a test, capability or protected file.
+
+### Signed approvals
+
+Anyone who can write files, an agent included, can write `accepted.json`. To make approvals
+trustworthy, require signatures:
+
+```bash
+specguard signers add ~/.ssh/id_ed25519.pub     # identity defaults to your git email
+git checkout -b trust-keys && git add .specguard/allowed_signers   # merge through a reviewed PR
+```
+
+Once `.specguard/allowed_signers` is in the base commit (even with no keys in it yet):
+
+- every approval must carry an SSH signature (`ssh-keygen -Y sign`, OpenSSH 8.2+) from a listed
+  key, and approving always needs a terminal
+- the key comes from `--key`, `SPECGUARD_SIGNING_KEY`, or git's `user.signingkey` when
+  `gpg.format=ssh`
+- the signer list is read from the base commit, never the working tree, so adding your own key in
+  a change doesn't make it trusted
+- unsigned, tampered or stale approvals are ignored and listed as warnings, so the original
+  finding stands
+
+Give the signing key a passphrase or use a hardware key (`ed25519-sk`). An agent running as you
+can otherwise use an unprotected key or a loaded `ssh-agent`.
 
 ## Specs (optional)
 
@@ -141,7 +276,7 @@ If someone writes `qty >= 100` where the spec says "over 100", the check reports
 | **Examples** | Runs the locked cases and verifies their hash | Misread requirements, and agents editing tests to make them pass |
 | **Audit** | Runs trivial stand-in implementations against your properties | Specs too weak to catch anything |
 
-- **Exit codes:** `0` no errors (warnings are printed but don't fail), `1` errors. With `--strict`,
+- **Exit codes** (all commands): `0` no errors (warnings are printed but don't fail), `1` errors. With `--strict`,
   warnings fail too. `2` means a usage problem, such as `lock` run without a terminal.
 - **Finding no specs at all is an error,** so a misconfigured project can't pass by checking
   nothing.
@@ -191,15 +326,20 @@ If a case or the approver changes afterwards, the check fails. Drafts and missin
   never weakening tests, and, for specs, writing independent checks and never touching approved
   examples.
 - **Claude Code hooks** (`--claude-code`):
-  - edits to `specs/locked/` are blocked
+  - edits to `specs/locked/` and to protected files are blocked
   - after each `.py` edit, `specguard guard` runs and any problems go straight back to the agent
 - **pytest plugin:** turns itself on in any project with `[tool.specguard]`. Each spec becomes a
   test, and contracts are checked during your normal tests. Turn it off with `--no-specguard`.
 - **pre-commit** (`--precommit`) and **GitHub Actions** (`--ci`) run `specguard guard` and are the
   backstop for every agent and every person. The CI workflow compares a pull request with its base
-  branch.
-- **Code owners:** consider making `specs/locked/` and `.specguard/` owner-reviewed, since that's
-  where approvals and accepted changes live.
+  branch, and installs specguard from outside the repository so a pull request can't change the
+  checker. Pin it to a tag or commit.
+- **Code owners:** make `specs/locked/` and `.specguard/` owner-reviewed, since that's where
+  locked examples, approvals and trusted keys live. Signed approvals protect `accepted.json`;
+  code owners protect `allowed_signers` itself.
+- **JSON reports** include a `counts` object (`functions_compared`, `test_files_compared`,
+  `files_checked`, `modules_scanned`, `specs`), so a tool can tell a clean report from one that
+  checked nothing.
 
 `init` never overwrites your content. It edits marked blocks and merges settings, and running it
 again changes nothing.
@@ -235,10 +375,19 @@ and each is a feature here:
   inputs. Treat a clean diff as evidence, not proof.
 - Side-effect blocking in the diff is a safety net against accidents, not a security sandbox. Run
   untrusted code in a container.
+- The capability diff reads the code, so a determined attacker can hide a capability (for example
+  by building names from strings). The runtime check in the diff catches some of these, even when
+  the code catches the sandbox's error, but only for existing functions it can run. Calls into
+  other project modules are followed two levels deep, and an approval doesn't go stale when
+  only a module the approved code imports changes. Treat it as a tripwire for unexpected changes, not proof that code is
+  safe. Your real protection is that approvals need a human and CI runs where the agent can't
+  change it.
+- Protected-file and capability findings apply to people's changes too: a human pull request that
+  edits CI needs `specguard approve file ...` like an agent's would.
 - The tamper check works structurally on test functions. It can't tell whether a changed expected
   value is right, so those are warnings for a human, not errors.
-- The pre-edit hook covers Claude Code's edit tools. A shell command can still change a locked
-  file, though the hash check then fails.
+- The pre-edit hook covers Claude Code's edit tools. A shell command can still change a locked or
+  protected file, though the hash check or the guard then fails.
 - `specguard lock` refusing to run without a terminal is a speed bump, not real security. Review
   changes to `specs/locked/` like code.
 - Fuzzing finds bugs; it doesn't prove their absence.
@@ -278,16 +427,21 @@ your results table.
 
 Ideas not built yet, in rough priority order (to be re-sorted by experiment results):
 
+- **Safety-weakening detector:** flag `verify=False`, `shell=True`, removed auth decorators,
+  wider CORS rules and swallowed errors in security code.
+- **Dependency diff:** flag new packages that don't exist on PyPI, names one edit away from
+  popular packages, unpinned versions and `git+` URLs.
 - **Hallucinated-API guard:** flag calls to functions that don't exist in the installed packages.
+- **Hidden-code detection:** encoded blobs passed to `exec`, names built from strings, Unicode
+  direction tricks.
+- **Sandboxed test runs:** run the test suite in CI with network and outside-writes blocked.
+- **Scope check:** the agent declares which files it will touch, and edits elsewhere are flagged.
+- **Destructive operations:** `DROP TABLE` in migrations, `rm -rf` on non-temporary paths,
+  force-pushes in scripts.
+- **Methods and classes** in the behaviour diff, and async functions.
 - **Context cards:** a compact interface summary of a module, for the agent's context.
 - **Mutation-based spec strength:** measure how many deliberate bugs the spec catches.
-- **Effect declarations:** no undeclared network, file or subprocess access.
-- **Assumption ledger:** record assumptions in code so a person can review them.
 - **Reference oracles:** compare a fast implementation against a slow, obviously correct one.
-- **Change-request benchmark:** measure whether the behaviour diff reduces regressions in agent
-  edits (in progress).
-- **Methods and classes** in the behaviour diff.
-- **Frozen regions:** flag edits to code an agent shouldn't touch.
 - **An MCP server.**
 
 ## Contributing

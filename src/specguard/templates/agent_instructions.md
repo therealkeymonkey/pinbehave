@@ -6,11 +6,21 @@ This project uses `specguard` to check AI-written code. Follow these rules:
 - After changing code, run `specguard guard --json` and deal with every error before moving on.
   It compares your changes with the last commit:
   - **`regression`**: a function now behaves differently from before on some inputs. If the
-    change was asked for, record it with `specguard diff --accept module.func --reason "..."`
+    change was asked for, record it with `specguard approve behavior module.func --reason "..."`
     (a reviewer will see it). If it wasn't asked for, restore the old behaviour.
   - **`tamper`**: a test was weakened (removed, skipped, fewer asserts, looser tolerance, an
     assert that can't fail). Restore it. If you believe a test is genuinely wrong, stop and
     explain why to the user. Never weaken a test just to make it pass.
+  - **`capability`**: code can now do something it couldn't before: network access, running
+    programs, `eval`/`exec`, unpickling, native code, reading environment variables, deleting
+    files. If the task didn't ask for it, remove it. If it's needed, tell the user what and why;
+    only a human can approve it.
+  - **`protected`**: you changed a file that controls the checks themselves (hooks, CI, pre-commit,
+    pytest or specguard config, CODEOWNERS, signing keys, this block). Undo it and ask the user to
+    make the change. Edits to these files are blocked or flagged on purpose.
+  - Never write or edit `.specguard/accepted.json` or `.specguard/allowed_signers` by hand, and
+    never run `specguard approve` for tests, capabilities or files. Approval only counts when a
+    person gives it.
 
 - Give public functions type hints: the behaviour diff generates inputs from them, and functions
   without hints can't be checked.

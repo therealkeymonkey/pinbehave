@@ -31,6 +31,16 @@ class Blocked(Exception):
     pass
 
 
+# Every blocked attempt during the current call, recorded outside the compared code so a
+# try/except around the attempt can't hide it.
+EVENTS: list[str] = []
+
+
+def _block(desc: str) -> None:
+    EVENTS.append(desc)
+    raise Blocked(desc)
+
+
 def install_sandbox(tmp: str) -> None:
     tmp = os.path.realpath(tmp)
 
@@ -49,23 +59,26 @@ def install_sandbox(tmp: str) -> None:
             writing = (isinstance(mode, str) and any(c in mode for c in "wax+")) or \
                       (isinstance(flags, int) and flags & write_flags)
             if writing and path is not None and not isinstance(path, int) and not inside(path):
-                raise Blocked(f"write to {path}")
+                _block(f"write to {path}")
         elif event in ("os.remove", "os.rmdir", "shutil.rmtree", "os.mkdir", "os.chmod", "os.chown",
                        "os.truncate", "os.utime", "os.setxattr", "os.removexattr", "os.chflags"):
             if not args or isinstance(args[0], int) or not inside(args[0]):
-                raise Blocked(f"{event} {args[0] if args else ''}")
+                _block(f"{event} {args[0] if args else ''}")
         elif event in ("os.rename", "os.replace", "shutil.move", "shutil.copyfile", "shutil.copytree",
                        "os.link", "os.symlink"):
             # every path involved must stay inside: a rename or link out of (or into) the temp dir
             # could otherwise overwrite or expose files elsewhere
             paths = [a for a in args[:2] if isinstance(a, (str, bytes, os.PathLike))]
             if len(paths) < 2 or not all(inside(a) for a in paths):
-                raise Blocked(f"{event} {' -> '.join(map(str, args[:2]))}")
+                _block(f"{event} {' -> '.join(map(str, args[:2]))}")
         elif event in ("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn",
                        "os.fork", "os.forkpty", "pty.spawn"):
-            raise Blocked(event)
+            _block(event)
         elif event in ("socket.connect", "socket.bind", "socket.sendto", "socket.getaddrinfo"):
-            raise Blocked(event)
+            _block(event)
+        elif event == "sys.addaudithook":
+            # compared code installing its own audit hook could block the worker writing its results
+            _block(event)
 
     sys.addaudithook(hook)
 
@@ -134,23 +147,29 @@ def call(fn: Callable[..., Any], args: dict[str, Any]) -> dict[str, Any]:
         signal.signal(signal.SIGALRM, _alarm)
         signal.setitimer(signal.ITIMER_REAL, CALL_TIMEOUT)
     passed = copy.deepcopy(args)
+    EVENTS.clear()
+    out: dict[str, Any]
     try:
-        out: dict[str, Any] = {"ok": canon(invoke(fn, passed))}
+        out = {"ok": canon(invoke(fn, passed))}
         after = canon(passed)
         if after != canon(args):
             out["mutated"] = after  # the function changed its arguments in place
-        return out
     except Blocked as e:
-        return {"blocked": str(e)}
+        out = {"blocked": str(e)}
     except TimeoutError:
-        return {"timeout": True}
+        out = {"timeout": True}
     except RecursionError:
-        return {"raise": "RecursionError"}
-    except Exception as e:
-        return {"raise": type(e).__name__}
+        out = {"raise": "RecursionError"}
+    except (Exception, SystemExit, KeyboardInterrupt, GeneratorExit) as e:  # sys.exit() in a CLI main()
+        out = {"raise": type(e).__name__}
     finally:
         if HAS_TIMER:
             signal.setitimer(signal.ITIMER_REAL, 0)
+    if EVENTS:  # attempted even if the code caught the error and carried on
+        out["blocked"] = EVENTS[0]
+        out["events"] = sorted(set(EVENTS))
+        EVENTS.clear()
+    return out
 
 
 def public_functions(mod: Any) -> dict[str, Callable[..., Any]]:
@@ -323,7 +342,11 @@ def sample_inputs(fn: Callable[..., Any], wrapper: Callable[..., Any], n: int,
 
 
 def main() -> int:
-    req = json.loads(open(sys.argv[1]).read())
+    req_path, resp_path = sys.argv[1], sys.argv[2]
+    # compared code must not see (or overwrite) the worker's own arguments, or wait on stdin
+    sys.argv = [sys.argv[0]]
+    sys.stdin = open(os.devnull)
+    req = json.loads(open(req_path).read())
     install_sandbox(req["tmp"])
     os.chdir(req["tmp"])
     for p in req["paths"]:
@@ -334,7 +357,7 @@ def main() -> int:
         mod = importlib.import_module(req["module"])
     except BaseException as e:  # noqa: BLE001 - report anything, including SystemExit
         resp["import_error"] = f"{type(e).__name__}: {e}"
-        open(sys.argv[2], "w").write(json.dumps(resp))
+        open(resp_path, "w").write(json.dumps(resp))
         return 0
 
     wanted = req.get("functions")
@@ -362,7 +385,9 @@ def main() -> int:
             second = [call(fn, a) for a in inputs]
             blocked = next((r["blocked"] for r in first if "blocked" in r), None)
             if blocked:
-                info.update(status="skipped", reason=f"has side effects ({blocked})")
+                # still replayed on the base version, so a side effect the base didn't have is reported
+                info.update(status="skipped", reason=f"has side effects ({blocked})", blocked=blocked, outputs=first)
+                inputs_by_fn[name] = inputs
             elif first != second:
                 info.update(status="skipped", reason="output is not deterministic")
             else:
@@ -385,7 +410,7 @@ def main() -> int:
                 continue
             resp["functions"][name] = {"status": "ok", "params": params(fn), "signature": signature_key(fn),
                                        "outputs": [call(fn, a) for a in inputs]}
-    open(sys.argv[2], "w").write(json.dumps(resp))
+    open(resp_path, "w").write(json.dumps(resp))
     return 0
 
 

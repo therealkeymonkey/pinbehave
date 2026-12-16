@@ -7,7 +7,7 @@ if it has one); functions without enough type information are skipped and listed
 
 Intended changes are accepted explicitly, so a human sees them in review:
 
-    specguard diff --accept app.pricing.total --reason "invoices now round half-up"
+    specguard approve behavior app.pricing.total --reason "invoices now round half-up"
 """
 
 from __future__ import annotations
@@ -235,33 +235,43 @@ def _diverse(idx: list[int], inputs: list[Any]) -> list[int]:
 
 # ------------------------------------------------------------------ accepted changes
 
-def load_accepted(root: Path, base_sha: str) -> dict[str, str]:
-    path = root / ACCEPT_FILE
-    if not path.exists():
-        return {}
-    try:
-        data = json.loads(path.read_text())
-    except json.JSONDecodeError:
-        return {}
-    return data.get("accepted", {}) if data.get("base") == base_sha else {}
+def load_accepted(root: Path, base_sha: str, kind: str = "behavior") -> dict[str, str]:
+    """Trusted approvals of one kind (name -> reason). See approvals.py for signing and staleness rules."""
+    from . import approvals
+    return approvals.load(root, base_sha).of_kind(kind)
 
 
-def accept(root: Path, base_sha: str, name: str, reason: str) -> Path:
-    """Record an accepted change. Locked against concurrent writers and written atomically."""
-    path = root / ACCEPT_FILE
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path.parent / ".lock", "w") as lock:
-        try:
-            import fcntl
-            fcntl.flock(lock, fcntl.LOCK_EX)
-        except ImportError:  # Windows: no flock; single writer assumed
-            pass
-        data = {"base": base_sha, "accepted": load_accepted(root, base_sha)}
-        data["accepted"][name] = reason
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(data, indent=2) + "\n")
-        os.replace(tmp, path)
-    return path
+def accept(root: Path, base_sha: str, name: str, reason: str, *, kind: str | None = None,
+           key: str | None = None, signer: str | None = None) -> Path:
+    """Record an approval. Kept for compatibility; see approvals.record."""
+    from . import approvals
+    return approvals.record(root, base_sha, name, reason, kind=kind, key=key, signer=signer)
+
+
+def _event_category(blocked: str) -> str:
+    if blocked.startswith("write to"):
+        return "file write"
+    if blocked.startswith(("os.remove", "os.rmdir", "shutil.rmtree", "os.truncate")):
+        return "file deletion"
+    if blocked.startswith("socket"):
+        return "network"
+    if blocked.startswith(("subprocess", "os.system", "os.exec", "os.posix_spawn", "os.spawn", "os.fork", "pty")):
+        return "process"
+    if blocked.startswith("sys.addaudithook"):
+        return "audit hook"
+    return "file system"
+
+
+def _runtime_capability(mod: str, name: str, blocked: str, accepted: dict[str, str]) -> Finding:
+    """The current version attempted a side effect (in the sandbox) that the base version never did."""
+    cat = _event_category(blocked)
+    approval = f"{mod}:{name}:{cat}"
+    msg = f"at runtime, {name} now attempts {blocked}, which the base version never did ({cat})"
+    if approval in accepted:
+        return Finding(WARN, approval, "capability", f"{msg} (approved: {accepted[approval]})")
+    return Finding(ERROR, approval, "capability", msg,
+                   hint=("if the task didn't ask for this, remove it. If it is needed, say why and ask a human to run "
+                         f"`specguard approve capability {approval} --reason \"...\"`"))
 
 
 # ------------------------------------------------------------------ main entry
@@ -293,6 +303,7 @@ def diff(root: Path, base: str = "HEAD", *, n: int = 100, paths: list[str] | Non
         wanted = {str(Path(p)) for p in paths}
         files = [f for f in files if f.new in wanted or f.old in wanted]
     accepted = load_accepted(root, base_sha)
+    accepted_caps = load_accepted(root, base_sha, "capability")
     for ch in [f for f in files if f.status == "D"]:
         try:
             names = sorted(n_ for n_ in _top_level_names(_git(root, "show", f"{base_sha}:{ch.old}"))
@@ -360,6 +371,20 @@ def diff(root: Path, base: str = "HEAD", *, n: int = 100, paths: list[str] | Non
                     WARN, f"{mod}.{gone}", "regression", "public function was removed; callers may break"))
             for name, cur in sample["functions"].items():
                 qual = f"{mod}.{name}"
+                if cur.get("blocked"):
+                    old = replay["functions"].get(name, {})
+                    if old.get("status") == "ok":
+                        # side effects the current version attempts that the base never did, by category
+                        old_cats = {_event_category(e) for o in old["outputs"] for e in o.get("events", [])}
+                        new_events: dict[str, str] = {}
+                        for o in cur.get("outputs", []):
+                            for e in o.get("events", []):
+                                new_events.setdefault(_event_category(e), e)
+                        gained = {c: e for c, e in new_events.items() if c not in old_cats}
+                        for cat, event in sorted(gained.items()):
+                            res.report.findings.append(_runtime_capability(mod, name, event, accepted_caps))
+                        if gained:
+                            continue
                 if cur["status"] != "ok":
                     reason = cur.get("reason", "skipped")
                     res.skipped[qual] = reason
@@ -408,7 +433,7 @@ def diff(root: Path, base: str = "HEAD", *, n: int = 100, paths: list[str] | Non
                     f = Finding(ERROR, qual, "regression",
                                 f"{what} on {len(diffs)}/{len(cur['outputs'])} generated inputs",
                                 hint=(("other examples: " + more + ". ") if more else "")
-                                + (f"If every one of these changes is intended, run `specguard diff --accept {qual} "
+                                + (f"If every one of these changes is intended, run `specguard approve behavior {qual} "
                                    f"--reason \"...\"` so a reviewer sees it; otherwise restore the old behaviour "
                                    f"for these inputs"))
                 f.with_values(input=show(cur["inputs"][i]), expected=_outcome(old["outputs"][i]),

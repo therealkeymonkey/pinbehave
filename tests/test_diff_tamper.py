@@ -1,38 +1,11 @@
 import io
-import subprocess
-import textwrap
 from pathlib import Path
 
 import pytest
+from conftest import git
 
 from specguard import behavior, cli, init
 from specguard.tamper import compare_file, tamper
-
-
-def git(root: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
-
-
-class Repo(type(Path())):  # a Path with helpers
-    def write(self, rel: str, code: str) -> None:
-        p = self / rel
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(textwrap.dedent(code))
-
-    def commit(self) -> None:
-        git(self, "add", "-A")
-        git(self, "commit", "-qm", "c")
-
-
-@pytest.fixture
-def repo(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    git(tmp_path, "init", "-q")
-    git(tmp_path, "config", "user.email", "t@t")
-    git(tmp_path, "config", "user.name", "t")
-    (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\nversion='0'\n")
-    return Repo(tmp_path)
-
 
 BASE = '''
 import time
@@ -59,7 +32,7 @@ def test_diff_finds_unrequested_change_and_accept_downgrades(repo):
     res = behavior.diff(repo, n=60)
     [f] = [f for f in res.report.findings if f.check == "regression"]
     assert f.level == "error" and f.spec == "app.money.line_total"
-    assert f.expected != f.got and "--accept app.money.line_total" in f.hint
+    assert f.expected != f.got and "approve behavior app.money.line_total" in f.hint
     assert "app.money.label" in res.compared
     assert "not deterministic" in res.skipped["app.money.stamp"]
     assert "side effects" in res.skipped["app.money.dump"]
@@ -381,3 +354,17 @@ def test_tamper_no_false_alarms_for_strengthened_tests():
     new = ("@pytest.mark.parametrize('x', [1, 2, 3])\ndef test_p(x):\n    assert f(x) > 0\n    assert f(x) < 100\n"
            "\n@pytest.fixture(autouse=True)\ndef _env(monkeypatch):\n    monkeypatch.setenv('A', '1')\n")
     assert compare_file("t.py", old, new) == []
+
+
+def test_functions_that_exit_or_read_argv_do_not_break_the_worker(repo):
+    code = ('import sys\n'
+            'def main() -> int:\n    sys.exit(len(sys.argv))\n'
+            'def ask() -> str:\n    return input()\n'
+            'def fine(x: int) -> int:\n    return x\n')
+    repo.write("tool.py", code)
+    repo.commit()
+    repo.write("tool.py", code.replace("return x", "return x + 1"))
+    res = behavior.diff(repo, n=5, timeout=60)
+    assert "tool.fine" in {f.spec for f in res.report.findings if f.level == "error"}
+    assert "tool.main" in res.compared and not [f for f in res.report.findings if f.check == "setup"
+                                                and "import" in f.message]

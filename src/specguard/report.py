@@ -11,7 +11,7 @@ ERROR = "error"
 WARN = "warn"
 
 CHECK_KINDS = ("ensures", "prop", "exception", "flaky", "example", "lock", "degenerate", "setup",
-               "regression", "tamper")
+               "regression", "tamper", "capability", "protected", "approval")
 
 
 @dataclass
