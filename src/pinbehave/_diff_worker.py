@@ -142,14 +142,37 @@ def invoke(fn: Callable[..., Any], args: dict[str, Any]) -> Any:
     return result
 
 
+def _only_added_defaults(fn: Callable[..., Any], base: list[str]) -> bool:
+    """True if fn keeps every base parameter and only adds parameters that have defaults."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    names = list(sig.parameters)
+    if any(p not in names for p in base):
+        return False
+    return all(p.default is not inspect.Parameter.empty or p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
+               for n, p in sig.parameters.items() if n not in base)
+
+
+def run_all(fn: Callable[..., Any], inputs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Call fn on each input, stopping after the first call that times out (the rest would too)."""
+    out: list[dict[str, Any]] = []
+    for a in inputs:
+        out.append(call(fn, a))
+        if out[-1].get("timeout"):
+            break
+    return out
+
+
 def call(fn: Callable[..., Any], args: dict[str, Any]) -> dict[str, Any]:
     if HAS_TIMER:
         signal.signal(signal.SIGALRM, _alarm)
         signal.setitimer(signal.ITIMER_REAL, CALL_TIMEOUT)
-    passed = copy.deepcopy(args)
     EVENTS.clear()
     out: dict[str, Any]
     try:
+        passed = copy.deepcopy(args)
         out = {"ok": canon(invoke(fn, passed))}
         after = canon(passed)
         if after != canon(args):
@@ -160,7 +183,7 @@ def call(fn: Callable[..., Any], args: dict[str, Any]) -> dict[str, Any]:
         out = {"timeout": True}
     except RecursionError:
         out = {"raise": "RecursionError"}
-    except (Exception, SystemExit, KeyboardInterrupt, GeneratorExit) as e:  # sys.exit() in a CLI main()
+    except BaseException as e:  # noqa: BLE001 - sys.exit(), pytest.fail() and the like are outcomes too
         out = {"raise": type(e).__name__}
     finally:
         if HAS_TIMER:
@@ -223,7 +246,8 @@ def _num_mutations(v: int | float, literals: list[Any]) -> list[Any]:
         out += [x for lit in literals if isinstance(lit, int) and not isinstance(lit, bool)
                 for x in (lit, lit - 1, lit + 1)]
     else:
-        out = [v / 2, v / 4, v / 8, v + 0.005, -v, 0.0, v * 10, round(v, 1)]  # halving gives exact halves
+        out = [v / 2, v / 4, v / 8, v + 0.005, -v, 0.0, v * 10, round(v, 1),  # halving gives exact halves
+               math.nan, math.inf, -math.inf]  # guards for these are easy to drop by accident
         out += [float(lit) for lit in literals if isinstance(lit, (int, float)) and not isinstance(lit, bool)]
     return [x for i, x in enumerate(out) if x != v and x not in out[:i]]
 
@@ -368,7 +392,10 @@ def main() -> int:
             with open(req["seeds_file"], "rb") as f:
                 seeds = pickle.load(f)
         inputs_by_fn: dict[str, list[dict[str, Any]]] = {}
+        base_params: dict[str, list[str]] = req.get("base_params") or {}
         for name, fn in public_functions(mod).items():
+            if wanted and name not in wanted:
+                continue
             info: dict[str, Any] = {"params": params(fn), "signature": signature_key(fn)}
             if inspect.iscoroutinefunction(fn) or inspect.isasyncgenfunction(fn):
                 info.update(status="skipped", reason="async functions are not compared yet")
@@ -377,12 +404,37 @@ def main() -> int:
             try:
                 inputs = sample_inputs(fn, raw_wrappers[name], req["n"], seeds.get("calls", {}).get(name),
                                        seeds.get("literals"))
-            except Exception as e:
-                info.update(status="skipped", reason=f"cannot generate inputs: {e}")
+            except BaseException as e:  # noqa: BLE001 - building inputs can run arbitrary constructors
+                info.update(status="skipped", reason=f"cannot generate inputs: {type(e).__name__}: {e}"[:300])
                 resp["functions"][name] = info
                 continue
-            first = [call(fn, a) for a in inputs]
-            second = [call(fn, a) for a in inputs]
+            shared = base_params.get(name)
+            if shared is not None and shared != info["params"] and _only_added_defaults(fn, shared):
+                # new optional parameters: compare on the parameters both versions have, leaving the new
+                # ones at their defaults (the old behaviour should be unchanged for old calls)
+                seen_inputs: set[str] = set()
+                trimmed = []
+                for a in inputs:
+                    t = {k: v for k, v in a.items() if k in shared}
+                    if repr(t) not in seen_inputs:
+                        seen_inputs.add(repr(t))
+                        trimmed.append(t)
+                inputs = trimmed
+                info["params"] = list(shared)
+                info["shared_only"] = True
+            first = run_all(fn, inputs)
+            if len(first) < len(inputs) or first[-1].get("timeout"):
+                # a call hung: compare what ran (the base version replays the same inputs), skip the rest
+                inputs = inputs[:len(first)]
+                info.update(status="ok", outputs=first, inputs=[canon(a) for a in inputs])
+                inputs_by_fn[name] = inputs
+                resp["functions"][name] = info
+                continue
+            second = run_all(fn, inputs)
+            for a, b in zip(first, second):  # a side effect attempted only on the second run still counts
+                if b.get("events"):
+                    a["events"] = sorted(set(a.get("events", [])) | set(b["events"]))
+                    a.setdefault("blocked", b["blocked"])
             blocked = next((r["blocked"] for r in first if "blocked" in r), None)
             if blocked:
                 # still replayed on the base version, so a side effect the base didn't have is reported
@@ -394,8 +446,16 @@ def main() -> int:
                 info.update(status="ok", outputs=first, inputs=[canon(a) for a in inputs])
                 inputs_by_fn[name] = inputs
             resp["functions"][name] = info
+        picklable: dict[str, list[dict[str, Any]]] = {}
+        for name, inputs in inputs_by_fn.items():  # inputs that can't be saved can't be replayed
+            try:
+                pickle.dumps(inputs)
+                picklable[name] = inputs
+            except Exception as e:  # noqa: BLE001
+                resp["functions"][name] = {**resp["functions"][name], "status": "skipped",
+                                           "reason": f"generated inputs can't be saved for replay: {type(e).__name__}"}
         with open(req["inputs_out"], "wb") as f:
-            pickle.dump(inputs_by_fn, f)
+            pickle.dump(picklable, f)
     else:  # replay
         with open(req["inputs_file"], "rb") as f:
             inputs_by_fn = pickle.load(f)
@@ -409,7 +469,9 @@ def main() -> int:
                 resp["functions"][name] = {"status": "missing"}
                 continue
             resp["functions"][name] = {"status": "ok", "params": params(fn), "signature": signature_key(fn),
-                                       "outputs": [call(fn, a) for a in inputs]}
+                                       "outputs": run_all(fn, inputs)}
+            outs = resp["functions"][name]["outputs"]
+            outs += [{"timeout": True}] * (len(inputs) - len(outs))  # stopped after a hang
     open(resp_path, "w").write(json.dumps(resp))
     return 0
 

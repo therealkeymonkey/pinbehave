@@ -23,7 +23,7 @@ def test_init_creates_and_is_idempotent(tmp_path):
     assert settings["permissions"] == {"allow": ["Bash(ls)"]}
     cmds = [h["command"] for g in settings["hooks"]["PreToolUse"] + settings["hooks"]["PostToolUse"]
             for h in g["hooks"]]
-    assert cmds == ["pinbehave hook pre-edit", "pinbehave hook post-edit"]
+    assert cmds == ["pinbehave hook pre-edit", "pinbehave hook pre-bash", "pinbehave hook post-edit"]
     assert (tmp_path / "specs" / "locked").is_dir()
     assert (tmp_path / ".pre-commit-config.yaml").exists()
     assert (tmp_path / ".github" / "workflows" / "pinbehave.yml").exists()

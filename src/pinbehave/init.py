@@ -137,6 +137,7 @@ def run(root: Path, *, claude_md: bool = True, agents_md: bool = True, claude_co
             out.append(f"{wf.relative_to(root)} already exists")
         else:
             wf.parent.mkdir(parents=True, exist_ok=True)
-            wf.write_text(_template("github_workflow.yml"))
+            from . import __version__
+            wf.write_text(_template("github_workflow.yml").replace("{version}", __version__))
             out.append(f"created {wf.relative_to(root)}")
     return out

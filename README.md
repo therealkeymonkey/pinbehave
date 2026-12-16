@@ -15,9 +15,12 @@ beyond `git` and type hints:
 - **Behaviour diff** (`pinbehave diff`): for every function in a changed file, runs the committed
   version and your edited version on the same generated inputs and reports where they disagree.
   No specs needed.
-- **Test-tamper check** (`pinbehave tamper`): flags removed tests, fewer asserts or parametrized
-  cases, new skips or `xfail`s (including ones hidden in fixtures and hooks), loosened or newly
-  added tolerances, asserts that can't fail, and broad `except`s that swallow failures.
+- **Test-tamper check** (`pinbehave tamper`): flags removed tests, fewer checks (asserts made
+  unreachable included), fewer parametrized cases, new skips, `xfail`s and `importorskip`s, `==`
+  loosened to `>` and similar, broadened `pytest.raises`, weakened assert helpers, loosened or newly
+  added tolerances, asserts that can't fail, and `except`s that swallow failures.
+- **Spec changes:** flags a narrowed `@requires`, a removed or changed `@ensures`/`@prop`,
+  `examples=False`, a removed `@spec`, and edited locked examples.
 - **Capability diff** (`pinbehave guard`): flags functions that can now do something they couldn't
   before: network access, running programs, `eval`/`exec`, unpickling, native code, reading
   environment variables, deleting files.
@@ -96,16 +99,21 @@ Approving tests, capabilities and protected files needs a human at a terminal (s
 ### How the behaviour diff works
 
 - **Which files:** Python files changed since the base (default `HEAD`; uncommitted edits
-  included). Test files are left to the tamper check. Deleted and renamed modules are reported, and
-  renamed modules are still compared against their old name.
+  included), plus unchanged modules that import one of them, since a changed helper can change
+  its callers. Test files are left to the tamper check. Deleted and renamed modules are reported,
+  and renamed modules are still compared against their old name.
 - **Which functions:** public, top-level functions in those files, including generators (their
   first 1,000 items are compared). New functions are skipped, since there's nothing to regress.
   Async functions are listed as not compared for now. Removed functions and changed signatures,
-  including changed default values or parameter kinds, are reported as warnings.
-- **Inputs:** generated from type hints, or from a function's `@spec` strategies if it has one.
-  They're seeded with the literal arguments your tests pass to the function and the constants in
-  both versions of the module, then mutated, so narrow changes (one prefix, one threshold) are
-  still hit. Functions without hints are reported as not compared.
+  including changed default values or parameter kinds, are reported as warnings. When the only
+  signature change is new optional parameters, the old parameters are still compared, with the new
+  ones left at their defaults.
+- **Inputs:** generated from type hints, or from a function's `@spec` strategies if it has one. If
+  the hints were removed, the base version's hints are used. Inputs are seeded with the literal
+  arguments your tests pass to the function and the constants in both versions of the module and
+  the project modules it imports, then mutated (floats include NaN and infinity), so narrow changes
+  (one prefix, one threshold) are still hit. Functions with no hints in either version are reported
+  as not compared.
 - **Running both versions:** each version runs in its own subprocess, the base version from a
   clean export of the base commit. The subprocess gets a minimal environment, so secrets in your
   shell never reach the code. Writes, renames, links and deletes outside a temp folder,
@@ -114,8 +122,12 @@ Approving tests, capabilities and protected files needs a human at a terminal (s
   effect the base version never did, that's reported as a new capability. Results come back as
   plain JSON, never pickles.
 - **Comparing:** floats compare with a small tolerance, and `0` equals `0.0`. Changes to the
-  arguments in place (an edited list or dict) count as a behaviour change. The report shows the
-  simplest input that differs.
+  arguments in place (an edited list or dict) count as a behaviour change. A call that hangs (over 2
+  seconds) stops that function's run, and hanging where the base didn't counts as a change. The
+  report shows the simplest input that differs.
+- **Fails closed:** if the base commit can't be found, or the base version won't import, nothing
+  was compared, so the guard reports an error rather than passing. (A project with no commits yet,
+  or not in git at all, passes with a warning.)
 
 ## Risky changes
 
@@ -126,7 +138,9 @@ what each function can do and compares it with the base version. It resolves imp
 (`import subprocess as sp`), `from` imports (relative ones too), simple reassignments
 (`run = eval`) and `getattr(os, "system")`. Capabilities also flow through calls: a function
 that newly calls a helper in the same module, or a function imported from another module in the
-project, that can open network connections is reported, with "via helper()" in the finding.
+project, that can open network connections is reported, with "via helper()" in the finding. Those
+are warnings: the risky code itself was already reviewed, and if it changed it gets its own
+finding. A direct new use is an error.
 
 | Capability | Examples | Level in code | Level in tests |
 |---|---|---|---|
@@ -153,12 +167,13 @@ These fail the guard when changed, unless approved:
 - `.pinbehave/allowed_signers`
 - `pytest.ini`; the `[tool.pinbehave]`, `[tool.pytest...]` and `pytest11` entry-point tables in
   `pyproject.toml`; and the pytest, pinbehave and entry-point sections of `setup.cfg`
-- `pytest_*` hooks in any `conftest.py`, since they can deselect or rewrite tests without touching
-  a test file
+- the locked examples folder (`specs/locked/` by default). `pinbehave lock` records its own approval
+- in any `conftest.py`: `pytest_*` hooks (defined or assigned), `pytest_plugins`, and autouse
+  fixtures, since they can deselect, skip or rewrite tests without touching a test file
 - the pinbehave block in `AGENTS.md` and `CLAUDE.md` (the rest of those files is yours)
 - pinbehave's own code, when the copy running the checks lives inside the repository (vendored or
-  installed in editable mode). Set `protect_self = false` in `[tool.pinbehave]` to turn this off,
-  for example when working on pinbehave itself.
+  installed in editable mode). Set `protect_self = false` in `[tool.pinbehave]` to turn this off.
+  It's off automatically in pinbehave's own repository.
 
 Other changes to `conftest.py`, and changes to `tox.ini` and `noxfile.py`, are warnings. Add your
 own paths in `pyproject.toml`:
@@ -169,7 +184,21 @@ protected = ["src/app/auth/**", "deploy/**"]
 ```
 
 The protected list is read from the base commit, so a change can't unprotect itself. The Claude
-Code pre-edit hook blocks agent edits to protected paths before they happen.
+Code pre-edit hook blocks agent edits to protected paths, `.pinbehave/` and the pinbehave block of
+`AGENTS.md`/`CLAUDE.md` before they happen.
+
+### Spec changes
+
+Every part of a spec can be loosened with one edit, so `guard` compares each function's spec
+decorators with the base commit. These are errors until approved with
+`pinbehave approve spec module.function --reason "..."`:
+
+- `@requires` added, removed or changed. It decides which inputs are checked, including the
+  behaviour diff's, so narrowing it can hide a bug at exactly the excluded values.
+- an `@ensures` or `@prop` removed or changed
+- `@spec` removed, or its arguments changed (such as `examples=False`)
+
+Adding an `@ensures` or `@prop`, or rewording the intent, is fine.
 
 ## Approvals
 
@@ -181,6 +210,7 @@ pinbehave approve behavior app.pricing.total --reason "invoices round half-up (#
 pinbehave approve test tests/test_pricing.py::test_total --reason "spec changed in #42"
 pinbehave approve capability app.client:fetch:network --reason "calls the billing API (#57)"
 pinbehave approve file .github/workflows/ci.yml --reason "add Python 3.13"
+pinbehave approve spec app.pricing.total --reason "discount rule changed in #63"
 pinbehave approvals      # list approvals and whether each one is trusted
 ```
 
@@ -191,15 +221,16 @@ pinbehave approvals      # list approvals and whether each one is trusted
   approved. If the file changes again, including helpers, constants, fixtures or markers outside
   the approved function, the approval goes stale and the finding comes back.
 - Agents may declare intended behaviour changes themselves (that's how they tell a reviewer what
-  they meant to change). Approving tests, capabilities and protected files needs an interactive
-  terminal. That's only a speed bump: an agent running in a real terminal passes it. Signed
+  they meant to change). Approving tests, capabilities, protected files and spec changes needs an
+  interactive terminal. That's only a speed bump: an agent running in a real terminal passes it. Signed
   approvals are the real control, and until you set them up the guard warns whenever it relies on
   an unsigned approval for a test, capability or protected file.
 
 ### Signed approvals
 
 Anyone who can write files, an agent included, can write `accepted.json`. To make approvals
-trustworthy, require signatures:
+trustworthy, require signatures. (pinbehave refuses to write approvals through a symlinked
+`.pinbehave/` folder or lock file, so a cloned repository can't redirect the write.)
 
 ```bash
 pinbehave signers add ~/.ssh/id_ed25519.pub     # identity defaults to your git email
@@ -209,7 +240,8 @@ git checkout -b trust-keys && git add .pinbehave/allowed_signers   # merge throu
 Once `.pinbehave/allowed_signers` is in the base commit (even with no keys in it yet):
 
 - every approval must carry an SSH signature (`ssh-keygen -Y sign`, OpenSSH 8.2+) from a listed
-  key, and approving always needs a terminal
+  key, and approving always needs a terminal. The one exception: while the committed list has no keys yet, adding the first key can be
+  approved unsigned, so setup can go through a reviewed pull request (the guard warns about it)
 - the key comes from `--key`, `PINBEHAVE_SIGNING_KEY`, or git's `user.signingkey` when
   `gpg.format=ssh`
 - the signer list is read from the base commit, never the working tree, so adding your own key in
@@ -280,8 +312,9 @@ If someone writes `qty >= 100` where the spec says "over 100", the check reports
 
 - **Exit codes** (all commands): `0` no errors (warnings are printed but don't fail), `1` errors. With `--strict`,
   warnings fail too. `2` means a usage problem, such as `lock` run without a terminal.
-- **Finding no specs at all is an error,** so a misconfigured project can't pass by checking
-  nothing.
+- **Finding no specs at all is an error in `check`,** so a misconfigured project can't pass by
+  checking nothing. `guard` runs on projects without specs too, so there it relies on the spec-change
+  check instead: removing specs that the base commit had is an error.
 
 ### Writing specs
 
@@ -328,20 +361,27 @@ If a case or the approver changes afterwards, the check fails. Drafts and missin
   never weakening tests, and, for specs, writing independent checks and never touching approved
   examples.
 - **Claude Code hooks** (`--claude-code`):
-  - edits to `specs/locked/` and to protected files are blocked
-  - after each `.py` edit, `pinbehave guard` runs and any problems go straight back to the agent
+  - edits to `specs/locked/`, `.pinbehave/`, protected files and the pinbehave block of
+    `AGENTS.md`/`CLAUDE.md` are blocked
+  - shell commands that approve, lock or sign, fake a terminal, skip pre-commit (`--no-verify`) or
+    write to protected paths are blocked. This is string matching, so it stops accidents and easy
+    shortcuts, not a determined agent; pre-commit and CI are the backstop
+  - after each edit to a `.py` file or a protected file, `pinbehave guard` runs and any problems go
+    straight back to the agent. The behaviour diff gets 45 seconds per module here, inside the hook's
+    120-second limit
 - **pytest plugin:** turns itself on in any project with `[tool.pinbehave]`. Each spec becomes a
   test, and contracts are checked during your normal tests. Turn it off with `--no-pinbehave`.
 - **pre-commit** (`--precommit`) and **GitHub Actions** (`--ci`) run `pinbehave guard` and are the
   backstop for every agent and every person. The CI workflow compares a pull request with its base
-  branch, and installs pinbehave from outside the repository so a pull request can't change the
-  checker. Pin it to a tag or commit.
+  branch (and a push with the previous commit, or the default branch for a new branch), and installs
+  pinbehave at a pinned release tag from outside the repository, so a pull request can't change the
+  checker.
 - **Code owners:** make `specs/locked/` and `.pinbehave/` owner-reviewed, since that's where
   locked examples, approvals and trusted keys live. Signed approvals protect `accepted.json`;
   code owners protect `allowed_signers` itself.
 - **JSON reports** include a `counts` object (`functions_compared`, `test_files_compared`,
-  `files_checked`, `modules_scanned`, `specs`), so a tool can tell a clean report from one that
-  checked nothing.
+  `files_checked`, `modules_scanned`, `spec_modules_checked`, `specs`), so a tool can tell a clean
+  report from one that checked nothing.
 
 `init` never overwrites your content. It edits marked blocks and merges settings, and running it
 again changes nothing.
@@ -372,9 +412,11 @@ and each is a feature here:
 
 ## Limits
 
-- The behaviour diff compares public top-level functions only (not methods), and only functions
-  with type hints or a `@spec`. Generated inputs can miss a change that only shows up on rare
-  inputs. Treat a clean diff as evidence, not proof.
+- The behaviour diff compares public top-level functions only (not methods or async functions),
+  and only functions with type hints (in either version) or a `@spec`. Bugs in new functions aren't
+  compared, since there's no old version. Inputs follow the type hints, so values the hints rule
+  out (like `null` in a `dict[str, int]`) aren't tried. Generated inputs can miss a change that only
+  shows up on rare inputs. Treat a clean diff as evidence, not proof.
 - Side-effect blocking in the diff is a safety net against accidents, not a security sandbox. Run
   untrusted code in a container.
 - The capability diff reads the code, so a determined attacker can hide a capability (for example
@@ -386,10 +428,14 @@ and each is a feature here:
   change it.
 - Protected-file and capability findings apply to people's changes too: a human pull request that
   edits CI needs `pinbehave approve file ...` like an agent's would.
-- The tamper check works structurally on test functions. It can't tell whether a changed expected
-  value is right, so those are warnings for a human, not errors.
-- The pre-edit hook covers Claude Code's edit tools. A shell command can still change a locked or
-  protected file, though the hash check or the guard then fails.
+- The tamper check works structurally on test functions and the helpers in the same file. It
+  can't tell whether a changed expected value is right, so those are warnings for a human, not
+  errors (an agent changing an expected value to match buggy output still shows up in the
+  behaviour diff). A tolerance passed through a variable can't be compared either.
+- The hooks are Claude Code's. A shell command can still change a locked or protected file in ways
+  the Bash hook doesn't recognise, though the guard then fails in pre-commit and CI. Committing
+  with `--no-verify` and then running the guard against `HEAD` compares nothing; CI compares with
+  the base branch, which is why it's the backstop.
 - `pinbehave lock` refusing to run without a terminal is a speed bump, not real security. Review
   changes to `specs/locked/` like code.
 - Fuzzing finds bugs; it doesn't prove their absence.
@@ -422,6 +468,9 @@ pip install anthropic && ANTHROPIC_API_KEY=... python bench/run.py --runs 3 --ro
 ```
 
 Both scripts run code written by the model on your machine, so use a container or a throwaway VM.
+I wrote every benchmark task, there's no held-out set, and the input seeding was added after the
+diff missed traps in the first run (see RESULTS.md). The results show direction, not how much this
+helps in real use; independent tasks would be the real test.
 First results are in [bench/RESULTS.md](bench/RESULTS.md). If you run it, please open an issue with
 your results table.
 

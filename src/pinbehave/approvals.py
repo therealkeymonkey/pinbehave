@@ -28,8 +28,9 @@ agent approving its own changes, add trusted SSH public keys to ``.pinbehave/all
 * approving needs an interactive terminal, and the signing key should have a passphrase or be a
   hardware key, since an agent running as you can otherwise use it.
 
-Once ``allowed_signers`` is committed, signatures are required even if it lists no keys (then
-nothing can be approved). Without it, approvals are trusted as written: fine for solo use, and
+Once ``allowed_signers`` is committed, signatures are required even if it lists no keys. The one
+exception is bootstrapping: while the committed list has no keys, an unsigned approval may change
+the list itself (to add the first key), and the guard warns about it. Without it, approvals are trusted as written: fine for solo use, and
 the guard says so in its output when it relies on one.
 """
 
@@ -39,6 +40,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -53,8 +55,8 @@ from .report import WARN, Finding
 ACCEPT_FILE = ".pinbehave/accepted.json"
 SIGNERS_FILE = ".pinbehave/allowed_signers"
 NAMESPACE = "pinbehave-approval"
-KINDS = ("behavior", "test", "capability", "file")
-HUMAN_ONLY = ("test", "capability", "file")  # never approvable from a non-interactive session
+KINDS = ("behavior", "test", "capability", "file", "spec")
+HUMAN_ONLY = ("test", "capability", "file", "spec")  # never approvable from a non-interactive session
 
 
 class ApprovalError(RuntimeError):
@@ -148,8 +150,11 @@ def sign(payload: bytes, key: str) -> str:
         msg.write_bytes(payload)
         # argument list, no shell, so nothing is interpreted. No capture of stdin/stderr: ssh-keygen
         # may ask for the key's passphrase
-        r = subprocess.run([exe, "-Y", "sign", "-q", "-f", os.path.expanduser(key), "-n", NAMESPACE, str(msg)],
-                           stdout=subprocess.DEVNULL, timeout=300, check=False)
+        try:
+            r = subprocess.run([exe, "-Y", "sign", "-q", "-f", os.path.expanduser(key), "-n", NAMESPACE, str(msg)],
+                               stdout=subprocess.DEVNULL, timeout=300, check=False)
+        except subprocess.TimeoutExpired as e:
+            raise ApprovalError("signing timed out after 300s") from e
         sig = msg.with_suffix(".sig")
         if r.returncode != 0 or not sig.exists():
             raise ApprovalError(f"signing with {key} failed")
@@ -162,8 +167,11 @@ def verify(payload: bytes, signature: str, signer: str, allowed_signers: str) ->
         signers, sig = Path(t) / "allowed_signers", Path(t) / "approval.sig"
         signers.write_text(allowed_signers)
         sig.write_text(signature)
-        r = subprocess.run([exe, "-Y", "verify", "-f", str(signers), "-I", signer, "-n", NAMESPACE, "-s", str(sig)],
-                           input=payload, capture_output=True, timeout=60, check=False)
+        try:
+            r = subprocess.run([exe, "-Y", "verify", "-f", str(signers), "-I", signer, "-n", NAMESPACE, "-s", str(sig)],
+                               input=payload, capture_output=True, timeout=60, check=False)
+        except subprocess.TimeoutExpired as e:
+            raise ApprovalError("signature check timed out after 60s") from e
         return r.returncode == 0
 
 
@@ -177,6 +185,11 @@ def base_signers(root: Path, base_sha: str) -> str | None:
         return _git(root, "show", f"{base_sha}:{SIGNERS_FILE}")
     except GitError:
         return None
+
+
+def has_keys(signers: str | None) -> bool:
+    return bool(signers) and any(line.strip() and not line.lstrip().startswith("#")
+                                 for line in (signers or "").splitlines())
 
 
 def _git_config(root: Path, key: str) -> str | None:
@@ -207,7 +220,7 @@ def _read(root: Path, base_sha: str) -> dict[str, Any]:
         return {}
     try:
         data = json.loads(path.read_text())
-    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+    except (ValueError, UnicodeDecodeError, OSError, RecursionError):  # JSONDecodeError is a ValueError
         return {}
     if not isinstance(data, dict) or data.get("base") != base_sha or not isinstance(data.get("accepted"), dict):
         return {}
@@ -231,6 +244,13 @@ def load(root: Path, base_sha: str) -> Approvals:
         if not entry.get("digest") or digest(root, kind, name) != entry["digest"]:
             problem("the file changed after this approval was given; approve it again if the new version is right",
                     name)
+            continue
+        if signers is not None and not has_keys(signers) and kind == "file" and name == SIGNERS_FILE:
+            # bootstrap: the signer list is committed but empty, so nothing could sign the first key.
+            # An unsigned approval may add keys to it (it is still reviewed, and protected by CODEOWNERS).
+            out.trusted[(kind, name)] = str(entry.get("reason", ""))
+            out.problems.append(Finding(WARN, name, "approval", "unsigned approval accepted for adding the first "
+                                                                "signing key; review this change carefully"))
             continue
         if signers is not None:
             if not entry.get("signature") or not entry.get("signer"):
@@ -269,7 +289,8 @@ def record(root: Path, base_sha: str, name: str, reason: str, *, kind: str | Non
     kind = kind or infer_kind(name)
     if kind not in KINDS:
         raise ApprovalError(f"unknown approval kind {kind!r} (expected one of {', '.join(KINDS)})")
-    required = base_signers(root, base_sha) is not None
+    signers = base_signers(root, base_sha)
+    required = signers is not None and not (kind == "file" and name == SIGNERS_FILE and not has_keys(signers))
     entry: dict[str, Any] = {"kind": kind, "name": name, "reason": reason, "digest": digest(root, kind, name)}
     key = signing_key(root, key) if (required or key or os.environ.get("PINBEHAVE_SIGNING_KEY")) else None
     if required and not key:
@@ -289,30 +310,62 @@ def record(root: Path, base_sha: str, name: str, reason: str, *, kind: str | Non
     return path
 
 
+def _check_dir(directory: Path) -> None:
+    """Refuse to write through a symlinked .pinbehave/ folder: a cloned repository could point it anywhere."""
+    if directory.is_symlink():
+        raise ApprovalError(f"{directory} is a symbolic link; refusing to write approvals through it")
+
+
 @contextlib.contextmanager
 def _locked(path: Path) -> Iterator[None]:
-    """Exclusive lock for read-modify-write of files in .pinbehave/ (no-op on Windows)."""
+    """Exclusive lock for read-modify-write of files in .pinbehave/.
+
+    The lock file is opened without following symlinks and never truncated, so a repository that
+    ships `.pinbehave/.lock` as a link can't make this overwrite another file.
+    """
+    _check_dir(path.parent)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path.parent / ".lock", "w") as lock:
+    lock_path = path.parent / ".lock"
+    if lock_path.is_symlink() or (lock_path.exists() and not lock_path.is_file()):
+        raise ApprovalError(f"{lock_path} is not a regular file; refusing to use it")
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
         try:
             import fcntl
-            fcntl.flock(lock, fcntl.LOCK_EX)
-        except ImportError:  # Windows: no flock; single writer assumed
-            pass
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except ImportError:  # Windows
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
         yield
+    finally:
+        os.close(fd)
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text)
-    os.replace(tmp, path)
+    """Write via a unique temp file created exclusively, then rename over the target (never follows it)."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+IDENTITY = re.compile(r"[A-Za-z0-9._%+@-]+")
 
 
 def add_signer(root: Path, public_key: str, identity: str) -> Path:
+    if not IDENTITY.fullmatch(identity):
+        raise ApprovalError(f"invalid signer identity {identity!r}: use letters, digits and . _ % + @ - only "
+                            "(usually an email address)")
     key = Path(os.path.expanduser(public_key))
     text = key.read_text().strip() if key.is_file() else public_key.strip()
     parts = text.split()
-    if len(parts) < 2 or not (parts[0].startswith("ssh-") or parts[0].startswith(("ecdsa-", "sk-"))):
+    if len(parts) < 2 or not parts[0].startswith(("ssh-", "ecdsa-", "sk-")) \
+            or not re.fullmatch(r"[A-Za-z0-9+/=]+", parts[1]):
         raise ApprovalError(f"{public_key} is not an SSH public key (expected e.g. 'ssh-ed25519 AAAA...')")
     path = root / SIGNERS_FILE
     line = f'{identity} namespaces="{NAMESPACE}" {parts[0]} {parts[1]}\n'
