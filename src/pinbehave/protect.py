@@ -2,13 +2,13 @@
 
 The easiest way for an agent to get past a check is to switch the check off: drop the hook, edit
 the CI step, loosen pytest's config, add its own signing key, or edit the instructions that tell
-it to run specguard. Changes to these files fail the guard until a human approves them:
+it to run pinbehave. Changes to these files fail the guard until a human approves them:
 
-    specguard approve file .github/workflows/ci.yml --reason "add Python 3.13 to the matrix"
+    pinbehave approve file .github/workflows/ci.yml --reason "add Python 3.13 to the matrix"
 
 Projects can protect more paths (for example security-sensitive code) in pyproject.toml:
 
-    [tool.specguard]
+    [tool.pinbehave]
     protected = ["src/app/auth/**", "deploy/**"]
 
 The list of protected paths is read from the *base* commit, so a change can't unprotect itself.
@@ -26,25 +26,25 @@ from .report import ERROR, WARN, Finding, Report
 
 # (pattern, level, why). Patterns use / separators; ** matches any number of directories.
 DEFAULT_PROTECTED: list[tuple[str, str, str]] = [
-    (".claude/settings.json", ERROR, "Claude Code hooks that run specguard"),
+    (".claude/settings.json", ERROR, "Claude Code hooks that run pinbehave"),
     (".claude/hooks/**", ERROR, "Claude Code hook scripts"),
-    (".pre-commit-config.yaml", ERROR, "the pre-commit hook that runs specguard"),
-    (".github/workflows/**", ERROR, "CI, which runs specguard and holds secrets"),
-    (".gitlab-ci.yml", ERROR, "CI, which runs specguard and holds secrets"),
+    (".pre-commit-config.yaml", ERROR, "the pre-commit hook that runs pinbehave"),
+    (".github/workflows/**", ERROR, "CI, which runs pinbehave and holds secrets"),
+    (".gitlab-ci.yml", ERROR, "CI, which runs pinbehave and holds secrets"),
     ("CODEOWNERS", ERROR, "who must review protected changes"),
     (".github/CODEOWNERS", ERROR, "who must review protected changes"),
     ("docs/CODEOWNERS", ERROR, "who must review protected changes"),
-    (".specguard/allowed_signers", ERROR, "keys trusted to approve changes"),
+    (".pinbehave/allowed_signers", ERROR, "keys trusted to approve changes"),
     ("pytest.ini", ERROR, "pytest configuration (what runs, what is ignored)"),
     ("tox.ini", WARN, "test runner configuration"),
     ("noxfile.py", WARN, "test runner configuration"),
     ("**/conftest.py", WARN, "pytest fixtures, which run with every test session"),
 ]
-# pyproject.toml / setup.cfg sections that control specguard or the test run
-PROTECTED_TABLES = (("tool", "specguard"), ("tool", "pytest"), ("project", "entry-points", "pytest11"))
-PROTECTED_CFG_SECTIONS = ("tool:pytest", "specguard", "options.entry_points")
+# pyproject.toml / setup.cfg sections that control pinbehave or the test run
+PROTECTED_TABLES = (("tool", "pinbehave"), ("tool", "pytest"), ("project", "entry-points", "pytest11"))
+PROTECTED_CFG_SECTIONS = ("tool:pytest", "pinbehave", "options.entry_points")
 INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md")
-BLOCK_START, BLOCK_END = "<!-- specguard:start -->", "<!-- specguard:end -->"
+BLOCK_START, BLOCK_END = "<!-- pinbehave:start -->", "<!-- pinbehave:end -->"
 
 
 def _glob_re(pattern: str) -> re.Pattern[str]:
@@ -81,14 +81,14 @@ def _read(root: Path, path: str) -> str | None:
 def _base_settings(root: Path, base: str) -> dict[str, Any]:
     text = _show(root, base, "pyproject.toml")
     try:
-        data = tomllib.loads(text).get("tool", {}).get("specguard", {}) if text else {}
+        data = tomllib.loads(text).get("tool", {}).get("pinbehave", {}) if text else {}
     except tomllib.TOMLDecodeError:
         return {}
     return data if isinstance(data, dict) else {}
 
 
 def _self_pattern(root: Path) -> str | None:
-    """The running specguard's own source, if it lives inside this repository (vendored or editable)."""
+    """The running pinbehave's own source, if it lives inside this repository (vendored or editable)."""
     here = Path(__file__).resolve().parent
     try:
         return here.relative_to(root.resolve()).as_posix() + "/**"
@@ -97,15 +97,15 @@ def _self_pattern(root: Path) -> str | None:
 
 
 def protected_patterns(root: Path, base: str) -> list[tuple[str, str, str]]:
-    """Defaults plus `[tool.specguard] protected`, both as of the base commit."""
+    """Defaults plus `[tool.pinbehave] protected`, both as of the base commit."""
     pats = list(DEFAULT_PROTECTED)
     settings = _base_settings(root, base)
     extra = settings.get("protected", [])
     if isinstance(extra, list):
-        pats += [(str(p), ERROR, "protected in [tool.specguard]") for p in extra if isinstance(p, str)]
+        pats += [(str(p), ERROR, "protected in [tool.pinbehave]") for p in extra if isinstance(p, str)]
     own = _self_pattern(root)
     if own and settings.get("protect_self", True) is not False:
-        pats.append((own, ERROR, "the specguard code that is running these checks"))
+        pats.append((own, ERROR, "the pinbehave code that is running these checks"))
     return pats
 
 
@@ -198,7 +198,7 @@ def protect(root: Path, base: str = "HEAD") -> Report:
             level, path, "protected", msg,
             hint=("this file controls how changes are checked, so an agent must not change it on its own. "
                   "Undo the change, or explain why it is needed and ask a human to run "
-                  f"`specguard approve file {path} --reason \"...\"`")))
+                  f"`pinbehave approve file {path} --reason \"...\"`")))
 
     for status, path in changes:
         verb = {"A": "added", "D": "deleted"}.get(status, "changed")
@@ -217,12 +217,12 @@ def protect(root: Path, base: str = "HEAD") -> Report:
             old, new = _show(root, base_sha, path), _read(root, path)
             changed = [".".join(t) for t in PROTECTED_TABLES if _tables(old, t) != _tables(new, t)]
             if changed:
-                flag(path, ERROR, f"pyproject.toml: [{'], ['.join(changed)}] changed (controls specguard or the "
+                flag(path, ERROR, f"pyproject.toml: [{'], ['.join(changed)}] changed (controls pinbehave or the "
                                   "test run)")
         elif path == "setup.cfg":
             if _cfg_sections(_show(root, base_sha, path)) != _cfg_sections(_read(root, path)):
-                flag(path, ERROR, "setup.cfg: test or specguard settings changed")
+                flag(path, ERROR, "setup.cfg: test or pinbehave settings changed")
         elif name in INSTRUCTION_FILES:
             if _block(_show(root, base_sha, path)) != _block(_read(root, path)):
-                flag(path, ERROR, f"{name}: the specguard instructions block changed or was removed")
+                flag(path, ERROR, f"{name}: the pinbehave instructions block changed or was removed")
     return report

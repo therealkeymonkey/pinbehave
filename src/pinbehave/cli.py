@@ -1,4 +1,4 @@
-"""Command line: specguard guard | diff | tamper | approve | check | audit | lock | init | hook."""
+"""Command line: pinbehave guard | diff | tamper | approve | check | audit | lock | init | hook."""
 
 from __future__ import annotations
 
@@ -190,7 +190,7 @@ def _approver(explicit: str | None) -> str:
 
 def cmd_lock(args: argparse.Namespace) -> int:
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        print("specguard lock must be run by a human in an interactive terminal. "
+        print("pinbehave lock must be run by a human in an interactive terminal. "
               "If you are an AI agent: stop and ask the user to review and lock these examples.",
               file=sys.stderr)
         return 2
@@ -280,7 +280,7 @@ def cmd_hook(args: argparse.Namespace) -> int:
         if target == locked or locked in target.parents:
             print(f"Blocked: {path} holds human-approved examples and must not be edited by an agent. "
                   "If a case looks wrong, explain why and ask the user to fix it and run "
-                  "`specguard lock`. To propose new cases, tell the user what to add.", file=sys.stderr)
+                  "`pinbehave lock`. To propose new cases, tell the user what to add.", file=sys.stderr)
             return 2
         from . import protect
         try:
@@ -300,18 +300,18 @@ def cmd_hook(args: argparse.Namespace) -> int:
     set_runtime_checks(False)
     report = guard_report(cfg=cfg)
     if report.errors or (report.warnings and not args.errors_only):
-        print("specguard found problems after this edit. Fix them before moving on:\n" + report.to_json(),
+        print("pinbehave found problems after this edit. Fix them before moving on:\n" + report.to_json(),
               file=sys.stderr)
         return 2
     return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="specguard", description=__doc__)
+    p = argparse.ArgumentParser(prog="pinbehave", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
 
     c = sub.add_parser("check", help="fuzz contracts, run locked examples, audit property strength")
-    c.add_argument("targets", nargs="*", help="modules or paths to import (default: [tool.specguard] modules)")
+    c.add_argument("targets", nargs="*", help="modules or paths to import (default: [tool.pinbehave] modules)")
     c.add_argument("--spec", action="append", help="only check this spec id (repeatable)")
     c.add_argument("--json", action="store_true", help="compact JSON report for tools and models")
     c.add_argument("--no-audit", action="store_true", help="skip the degenerate-implementation audit")
@@ -351,7 +351,7 @@ def build_parser() -> argparse.ArgumentParser:
                                  "app.client:fetch:network, .github/workflows/ci.yml")
     ap.add_argument("--reason", help="why the change is intended (required)")
     ap.add_argument("--base", default="HEAD")
-    ap.add_argument("--key", help="SSH private key to sign with (default: $SPECGUARD_SIGNING_KEY or git's "
+    ap.add_argument("--key", help="SSH private key to sign with (default: $PINBEHAVE_SIGNING_KEY or git's "
                                   "user.signingkey when gpg.format=ssh)")
     ap.add_argument("--signer", help="identity listed in allowed_signers (default: git user.email)")
     ap.set_defaults(func=cmd_approve)
@@ -362,7 +362,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sg = sub.add_parser("signers", help="manage keys trusted to sign approvals")
     sg_sub = sg.add_subparsers(dest="signers_cmd", required=True)
-    sa = sg_sub.add_parser("add", help="add an SSH public key to .specguard/allowed_signers")
+    sa = sg_sub.add_parser("add", help="add an SSH public key to .pinbehave/allowed_signers")
     sa.add_argument("public_key", help="path to a .pub file, or the key text")
     sa.add_argument("--identity", help="who the key belongs to (default: git user.email)")
     sa.set_defaults(func=cmd_signers)

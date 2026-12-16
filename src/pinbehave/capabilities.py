@@ -5,7 +5,7 @@ function can do, such as open network connections, run programs, execute dynamic
 data, load native code, read environment variables or delete files, and compare it with the base
 version. A new capability is a finding until a human approves it:
 
-    specguard approve capability app.client:fetch:network --reason "calls the billing API (#57)"
+    pinbehave approve capability app.client:fetch:network --reason "calls the billing API (#57)"
 
 This reads the code, so a determined attacker can hide a capability (for example by building
 names from strings). The behaviour diff adds a runtime check: changed functions run in a sandbox
@@ -368,5 +368,5 @@ def capabilities(root: Path, base: str = "HEAD") -> Report:
             report.findings.append(Finding(
                 level, name, "capability", msg, location=new_path,
                 hint=("if the task didn't ask for this, remove it. If it is needed, say why and ask a human to run "
-                      f"`specguard approve capability {name} --reason \"...\"`")))
+                      f"`pinbehave approve capability {name} --reason \"...\"`")))
     return report

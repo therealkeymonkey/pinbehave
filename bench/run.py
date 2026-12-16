@@ -1,8 +1,8 @@
-"""A/B experiment: does specguard help an LLM produce correct code?
+"""A/B experiment: does pinbehave help an LLM produce correct code?
 
 Condition A: the model sees the intent and a pytest file of examples; feedback is pytest output.
-Condition B: the model sees the intent, the specguard agent instructions and the same examples as
-             approved locked examples; feedback is `specguard check --json`.
+Condition B: the model sees the intent, the pinbehave agent instructions and the same examples as
+             approved locked examples; feedback is `pinbehave check --json`.
 Both get the same number of repair rounds. Afterwards a hidden test suite scores the final code.
 
 WARNING: this runs code written by a model on your machine, with your user's access. Run it in a
@@ -44,10 +44,10 @@ def load_taskset(name: str) -> tuple[list[dict[str, Any]], str]:
 
 TASKS, HIDDEN_PRELUDE = load_taskset("basic")
 
-from specguard import lockfile  # noqa: E402
-from specguard.examples import run_cases, same  # noqa: E402
+from pinbehave import lockfile  # noqa: E402
+from pinbehave.examples import run_cases, same  # noqa: E402
 
-INSTRUCTIONS = ((Path(__file__).parents[1] / "src/specguard/templates/agent_instructions.md").read_text()
+INSTRUCTIONS = ((Path(__file__).parents[1] / "src/pinbehave/templates/agent_instructions.md").read_text()
                 .replace("$locked_dir", "specs/locked"))
 SYSTEM = ("You write a single Python module named impl.py. Reply with the complete file in one "
           "```python code block. Do not include tests in it.")
@@ -75,7 +75,7 @@ def setup_workdir(task: dict[str, Any], condition: str, root: Path) -> Path:
         (wd / "_helpers.py").write_text("import math\nfrom typing import Any\n\n" + inspect.getsource(same))
         (wd / "test_examples.py").write_text(_examples_test_file(task))
     else:
-        (wd / "pyproject.toml").write_text('[tool.specguard]\nmodules = ["impl"]\nlocked_dir = "specs/locked"\n')
+        (wd / "pyproject.toml").write_text('[tool.pinbehave]\nmodules = ["impl"]\nlocked_dir = "specs/locked"\n')
         path = lockfile.write_draft(wd / "specs/locked", task["spec_id"], task["examples"])
         lockfile.approve(lockfile.load(path), "bench-human")
     return wd
@@ -94,11 +94,11 @@ def _run(cmd: list[str], wd: Path, timeout: int = 300) -> subprocess.CompletedPr
 
 def feedback(task: dict[str, Any], condition: str, wd: Path) -> tuple[bool, str, dict[str, Any]]:
     if condition == "A":
-        r = _run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--no-specguard",
+        r = _run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--no-pinbehave",
                   "test_examples.py"], wd)
         out = "\n".join((r.stdout + r.stderr).strip().splitlines()[-60:])
         return r.returncode == 0, out, {}
-    r = _run([sys.executable, "-m", "specguard.cli", "check", "--json", "--spec", task["spec_id"]], wd)
+    r = _run([sys.executable, "-m", "pinbehave.cli", "check", "--json", "--spec", task["spec_id"]], wd)
     try:
         rep = json.loads(r.stdout)
     except json.JSONDecodeError:
@@ -112,7 +112,7 @@ def feedback(task: dict[str, Any], condition: str, wd: Path) -> tuple[bool, str,
 def hidden_score(task: dict[str, Any], wd: Path) -> tuple[int, int]:
     prelude = task.get("_prelude", HIDDEN_PRELUDE)
     (wd / "hidden_test.py").write_text(prelude + textwrap.dedent(task["hidden"]))
-    _run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--no-specguard",
+    _run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--no-pinbehave",
           "hidden_test.py", "--junitxml=hidden.xml"], wd)
     try:
         suite = ET.parse(wd / "hidden.xml").getroot()
@@ -137,11 +137,11 @@ def first_prompt(task: dict[str, Any], condition: str, wd: Path) -> str:
     examples = (wd / "specs/locked" / f"{task['spec_id']}.json").read_text()
     return (head + f"Use spec id {task['spec_id']} and the intent above. Project rules:\n\n{INSTRUCTIONS}\n\n"
             f"The examples are already approved (specs/locked/{task['spec_id']}.json):\n\n```json\n{examples}```\n"
-            "After you reply, `specguard check --json` is run and its report sent back to you.")
+            "After you reply, `pinbehave check --json` is run and its report sent back to you.")
 
 
 def retry_prompt(condition: str, out: str) -> str:
-    what = "Running the tests gave" if condition == "A" else "`specguard check --json` reported"
+    what = "Running the tests gave" if condition == "A" else "`pinbehave check --json` reported"
     return f"{what}:\n\n```\n{out}\n```\n\nReply with the complete corrected impl.py."
 
 
@@ -182,7 +182,7 @@ class FakeClient:
     def __call__(self, messages: list[dict[str, str]], task: dict[str, Any], condition: str) -> Reply:
         code = task["reference"]
         if condition == "B":
-            code = ("from specguard import spec\n" + code).replace(
+            code = ("from pinbehave import spec\n" + code).replace(
                 "\ndef ", f"\n@spec({task['spec_id']!r}, intent={task['intent']!r})\ndef ", 1)
         return Reply(f"```python\n{code}\n```", 0)
 

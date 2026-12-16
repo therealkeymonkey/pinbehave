@@ -1,7 +1,7 @@
 import pytest
 
-from specguard import lockfile
-from specguard.examples import run_cases, same
+from pinbehave import lockfile
+from pinbehave.examples import run_cases, same
 
 
 def test_same_tolerates_float_and_json_shapes():

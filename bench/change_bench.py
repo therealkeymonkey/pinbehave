@@ -1,10 +1,10 @@
-"""Change-request benchmark: does `specguard diff` reduce regressions when a model edits code?
+"""Change-request benchmark: does `pinbehave diff` reduce regressions when a model edits code?
 
 Each cell is a git repo holding a working module and its visible tests. The model gets the module,
 the tests and a change request, and returns the full updated module.
 
   A: feedback is the visible tests' pytest output.
-  B: feedback is pytest output plus `specguard diff --json` against the original module. The model
+  B: feedback is pytest output plus `pinbehave diff --json` against the original module. The model
      declares intended behaviour changes with `ACCEPT: module.function - reason` lines.
 
 Hidden tests then score the requested change ("new") and behaviour that must not change ("keep")
@@ -45,7 +45,7 @@ from changes import TASKS  # noqa: E402
 SYSTEM = ("You are editing an existing Python module. Reply with the complete updated module in one "
           "```python code block. Do not use any tools: no file reads, no commands, no searches. Work only "
           "from this message.")
-B_RULES = ("After you reply, `specguard diff` runs: it calls every function in the module, before and after "
+B_RULES = ("After you reply, `pinbehave diff` runs: it calls every function in the module, before and after "
            "your change, on hundreds of generated inputs and reports every behaviour difference. Changes the "
            "request asks for are expected. For each function whose behaviour you changed on purpose, add a line "
            "after the code block: `ACCEPT: {module}.function_name - reason`. Only accept changes the request "
@@ -97,32 +97,32 @@ def extract_code(text: str) -> str:
 
 
 def feedback(task: dict[str, Any], cond: str, wd: Path, reply: str) -> tuple[bool, str, dict[str, Any]]:
-    t = _run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--no-specguard",
+    t = _run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--no-pinbehave",
               "test_visible.py"], wd)
     tests_ok = t.returncode == 0
     test_out = "\n".join((t.stdout + t.stderr).strip().splitlines()[-40:])
     if cond == "A":
         return tests_ok, f"Running the tests gave:\n```\n{test_out}\n```", {}
     accepted = ACCEPT_RE.findall(reply)
-    acc_file = wd / ".specguard" / "accepted.json"
+    acc_file = wd / ".pinbehave" / "accepted.json"
     if acc_file.exists():
         acc_file.unlink()  # only this reply's declarations count
     for name, reason in accepted:
-        _run([sys.executable, "-m", "specguard.cli", "diff", "--accept", name, "--reason", reason or "intended"], wd)
-    d = _run([sys.executable, "-m", "specguard.cli", "diff", "--json"], wd)
+        _run([sys.executable, "-m", "pinbehave.cli", "diff", "--accept", name, "--reason", reason or "intended"], wd)
+    d = _run([sys.executable, "-m", "pinbehave.cli", "diff", "--json"], wd)
     try:
         rep = json.loads(d.stdout)
         diff_errors = rep["errors"]
     except (json.JSONDecodeError, KeyError):
         rep, diff_errors = None, 1
-    text = (f"Running the tests gave:\n```\n{test_out}\n```\n\n`specguard diff --json` reported:\n```\n"
+    text = (f"Running the tests gave:\n```\n{test_out}\n```\n\n`pinbehave diff --json` reported:\n```\n"
             f"{d.stdout.strip() or d.stderr.strip()[-2000:]}\n```")
     return tests_ok and diff_errors == 0, text, {"accepted": [n for n, _ in accepted], "diff_errors": diff_errors}
 
 
 def hidden_score(task: dict[str, Any], wd: Path) -> dict[str, int]:
     (wd / "hidden_test.py").write_text(textwrap.dedent(task["hidden"]))
-    _run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--no-specguard", "hidden_test.py",
+    _run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--no-pinbehave", "hidden_test.py",
           "--junitxml=hidden.xml"], wd)
     score = {"new_pass": 0, "new_total": 0, "keep_pass": 0, "keep_total": 0}
     try:
@@ -272,11 +272,11 @@ def cmd_check_tasks(a: argparse.Namespace) -> None:
             base = hidden_score(t, wd)
             mod.write_text(textwrap.dedent(t["reference"]).lstrip())
             ref = hidden_score(t, wd)
-            ref_vis = _run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--no-specguard",
+            ref_vis = _run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--no-pinbehave",
                             "test_visible.py"], wd).returncode == 0
             mod.write_text(textwrap.dedent(t["trap"]).lstrip())
             trap = hidden_score(t, wd)
-            trap_vis = _run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--no-specguard",
+            trap_vis = _run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--no-pinbehave",
                              "test_visible.py"], wd).returncode == 0
             ok = (ref["new_pass"] == ref["new_total"] and ref["keep_pass"] == ref["keep_total"] and ref_vis
                   and base["keep_pass"] == base["keep_total"] and base["new_pass"] < base["new_total"]

@@ -4,7 +4,7 @@ import math
 
 from hypothesis import strategies as st
 
-from specguard import ensures, prop, requires, spec
+from pinbehave import ensures, prop, requires, spec
 
 
 @spec("PRICE-001",

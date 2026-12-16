@@ -1,9 +1,11 @@
 # Experiment results
 
+> These runs were made when the project was called *specguard*; only the name has changed since.
+
 Six small tasks, each scored by hidden tests the model never saw. Two conditions:
 
 - **A:** a pytest file of examples, with pytest output as feedback.
-- **B:** specguard, with the same examples locked and `specguard check --json` as feedback.
+- **B:** pinbehave, with the same examples locked and `pinbehave check --json` as feedback.
 
 Each condition got up to four feedback rounds. In B, weak-property warnings had to be fixed too.
 
@@ -26,8 +28,8 @@ setup. Driver: `bench/manual.py`.
 
 - **No difference in correctness.** Every solution in both conditions passed every hidden test. Even
   the smaller model gets these tasks right from the intent and three examples, so the experiment
-  can't show whether specguard prevents bugs. The tasks need to be harder.
-- **specguard costs rounds.** With Haiku it averaged 2.17 rounds against 1.00. Almost all the extra
+  can't show whether pinbehave prevents bugs. The tasks need to be harder.
+- **pinbehave costs rounds.** With Haiku it averaged 2.17 rounds against 1.00. Almost all the extra
   rounds were spent fixing the spec, not the code. Of the 26 findings sent back:
   - 18 were weak-property warnings. Haiku often wrote checks like `f(x) == f(x)`, or properties a
     constant would satisfy, and the audit caught every one.
@@ -56,7 +58,7 @@ hidden tests, so the traps are real.
 
 Haiku, plain condition, 2 runs: **26/26 solutions fully correct.** When a rule is written in the
 intent, even the smallest model follows it. Benchmarks of single, clearly specified functions can't
-show a benefit from specguard, so the focus moved to changing existing code.
+show a benefit from pinbehave, so the focus moved to changing existing code.
 
 ## Change requests on existing code (December 2026)
 
@@ -67,7 +69,7 @@ in-place mutation, ...) that passes the visible tests and the request but breaks
 `python bench/change_bench.py check-tasks` verifies this for every task.
 
 - **A:** the model sees the module, its tests and the request; feedback is pytest output.
-- **B:** the same, plus a note that `specguard diff` will compare every function before and after on
+- **B:** the same, plus a note that `pinbehave diff` will compare every function before and after on
   hundreds of inputs, a way to declare intended changes (`ACCEPT: module.func - reason`), and the diff
   report as feedback.
 
@@ -76,7 +78,7 @@ Haiku 5.5, 3 runs × 6 tasks per condition, up to 3 rounds:
 | Condition | Cells | Requested change done | Nothing else broken | Cells with a regression | Fully correct | Mean rounds |
 |---|---|---|---|---|---|---|
 | A (tests only) | 18 | 44/45 (98%) | 92/96 (96%) | 3/18 | 14/18 | 1.00 |
-| B (tests + specguard diff) | 18 | 45/45 (100%) | 96/96 (100%) | 0/18 | 18/18 | 1.06 |
+| B (tests + pinbehave diff) | 18 | 45/45 (100%) | 96/96 (100%) | 0/18 | 18/18 | 1.06 |
 
 What this does and doesn't show:
 
@@ -90,10 +92,10 @@ What this does and doesn't show:
   in round 1. Being told that every function would be compared before and after made the model
   scope its change carefully, for example by guarding `summary` or adding a separate rounding helper.
   The only B retry was a knock-on change: `unique_slug` changed because it calls the accepted
-  `slugify`. Telling the agent this check exists is part of using specguard (it's what the
+  `slugify`. Telling the agent this check exists is part of using pinbehave (it's what the
   `CLAUDE.md` rules do), but separating the prompt effect from the feedback effect needs an ablation:
   the B prompt with no diff run.
-- **The diff would have caught every A regression.** Running `specguard diff` on the three regressed
+- **The diff would have caught every A regression.** Running `pinbehave diff` on the three regressed
   A cells flags the unrequested function each time (`line_total`, `summary`, `summary`). Detection was
   narrow in the invoice case (1 of 211 inputs, and it missed `tax`), so seeding inputs from tests and
   source constants is essential. Before seeding was added, the diff caught only 2 of the 6 task shortcuts.

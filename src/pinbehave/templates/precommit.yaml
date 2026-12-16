@@ -1,8 +1,8 @@
   - repo: local
     hooks:
-      - id: specguard
-        name: specguard guard
-        entry: specguard guard
+      - id: pinbehave
+        name: pinbehave guard
+        entry: pinbehave guard
         language: system
         pass_filenames: false
         always_run: true  # also catches edits to tests and specs/locked/*.json, not just code

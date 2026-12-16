@@ -1,4 +1,4 @@
-"""Project configuration from ``[tool.specguard]`` in pyproject.toml."""
+"""Project configuration from ``[tool.pinbehave]`` in pyproject.toml."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ class Config:
     locked_dir: Path = Path("specs/locked")
     max_examples: int = 200
     audit_examples: int = 100
-    enabled: bool = False  # True when pyproject has a [tool.specguard] table
+    enabled: bool = False  # True when pyproject has a [tool.pinbehave] table
 
     @property
     def locked_path(self) -> Path:
@@ -34,7 +34,7 @@ def load(start: Path | None = None) -> Config:
     cfg = Config(root=root)
     py = root / "pyproject.toml"
     if py.exists():
-        data = tomllib.loads(py.read_text()).get("tool", {}).get("specguard")
+        data = tomllib.loads(py.read_text()).get("tool", {}).get("pinbehave")
         if data is not None:
             cfg.enabled = True
             cfg.modules = list(data.get("modules", []))

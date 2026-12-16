@@ -14,7 +14,7 @@ File: ``<locked_dir>/<SPEC-ID>.json``::
     }
 
 Anyone (including a model) may write a draft: the same file with
-``sha256`` null. Only ``specguard lock`` (interactive, human-run) fills in
+``sha256`` null. Only ``pinbehave lock`` (interactive, human-run) fills in
 ``approved_by`` and ``sha256``. Changing cases or approver afterwards breaks
 the hash, and the check fails.
 """

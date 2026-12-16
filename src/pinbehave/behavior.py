@@ -1,4 +1,4 @@
-"""`specguard diff`: catch behaviour changes nobody asked for.
+"""`pinbehave diff`: catch behaviour changes nobody asked for.
 
 For every Python file changed since a git base (default HEAD), run the base version and the
 current version of each public function on the same generated inputs and report where they
@@ -7,7 +7,7 @@ if it has one); functions without enough type information are skipped and listed
 
 Intended changes are accepted explicitly, so a human sees them in review:
 
-    specguard approve behavior app.pricing.total --reason "invoices now round half-up"
+    pinbehave approve behavior app.pricing.total --reason "invoices now round half-up"
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from typing import Any
 from .report import ERROR, WARN, Finding, Report
 from .seeds import module_literals, test_call_seeds
 
-ACCEPT_FILE = ".specguard/accepted.json"
+ACCEPT_FILE = ".pinbehave/accepted.json"
 ENV_ALLOW = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "PYTHONPATH", "PYTHONHASHSEED", "VIRTUAL_ENV",
              "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT")
 
@@ -111,9 +111,9 @@ def _worker(req: dict[str, Any], tmp: Path, timeout: int) -> dict[str, Any]:
     # allowlist, not blocklist: code under test never sees tokens or secrets from the environment
     env = {k: os.environ[k] for k in ENV_ALLOW if k in os.environ}
     env.update(HOME=str(tmp), TMPDIR=str(tmp), TEMP=str(tmp), TMP=str(tmp), PYTHONDONTWRITEBYTECODE="1",
-               SPECGUARD_RUNTIME="0")
+               PINBEHAVE_RUNTIME="0")
     try:
-        r = subprocess.run([sys.executable, "-m", "specguard._diff_worker", str(req_path), str(resp_path)],
+        r = subprocess.run([sys.executable, "-m", "pinbehave._diff_worker", str(req_path), str(resp_path)],
                            cwd=tmp, capture_output=True, text=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         return {"functions": {}, "import_error": f"timed out after {timeout}s"}
@@ -271,7 +271,7 @@ def _runtime_capability(mod: str, name: str, blocked: str, accepted: dict[str, s
         return Finding(WARN, approval, "capability", f"{msg} (approved: {accepted[approval]})")
     return Finding(ERROR, approval, "capability", msg,
                    hint=("if the task didn't ask for this, remove it. If it is needed, say why and ask a human to run "
-                         f"`specguard approve capability {approval} --reason \"...\"`"))
+                         f"`pinbehave approve capability {approval} --reason \"...\"`"))
 
 
 # ------------------------------------------------------------------ main entry
@@ -318,7 +318,7 @@ def diff(root: Path, base: str = "HEAD", *, n: int = 100, paths: list[str] | Non
     if not files:
         return res
 
-    with tempfile.TemporaryDirectory(prefix="specguard-diff-") as t:
+    with tempfile.TemporaryDirectory(prefix="pinbehave-diff-") as t:
         tmp = Path(t)
         base_tree = tmp / "base"
         base_tree.mkdir()
@@ -433,7 +433,7 @@ def diff(root: Path, base: str = "HEAD", *, n: int = 100, paths: list[str] | Non
                     f = Finding(ERROR, qual, "regression",
                                 f"{what} on {len(diffs)}/{len(cur['outputs'])} generated inputs",
                                 hint=(("other examples: " + more + ". ") if more else "")
-                                + (f"If every one of these changes is intended, run `specguard approve behavior {qual} "
+                                + (f"If every one of these changes is intended, run `pinbehave approve behavior {qual} "
                                    f"--reason \"...\"` so a reviewer sees it; otherwise restore the old behaviour "
                                    f"for these inputs"))
                 f.with_values(input=show(cur["inputs"][i]), expected=_outcome(old["outputs"][i]),

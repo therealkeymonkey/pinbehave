@@ -24,7 +24,7 @@ from . import registry
 from .registry import Contract, SpecEntry
 
 _MISSING = object()
-_runtime_enabled = os.environ.get("SPECGUARD_RUNTIME", "0") == "1"
+_runtime_enabled = os.environ.get("PINBEHAVE_RUNTIME", "0") == "1"
 
 
 def set_runtime_checks(enabled: bool) -> None:
@@ -134,7 +134,7 @@ def spec(spec_id: str, *, intent: str, strategies: dict[str, Any] | None = None,
         raise ValueError(f"spec {spec_id!r}: intent must be a non-empty description")
 
     def deco(fn: Callable[..., Any]) -> Callable[..., Any]:
-        raw = getattr(fn, "__specguard_raw__", fn)
+        raw = getattr(fn, "__pinbehave_raw__", fn)
         entry = SpecEntry(
             id=spec_id,
             intent=intent.strip(),
@@ -145,7 +145,7 @@ def spec(spec_id: str, *, intent: str, strategies: dict[str, Any] | None = None,
             allow_degenerate=tuple(allow_degenerate),
             examples_required=examples,
         )
-        for c in getattr(raw, "__specguard_pending__", []):
+        for c in getattr(raw, "__pinbehave_pending__", []):
             _attach(entry, c)
         _validate(entry)
         registry.register(entry)
@@ -164,9 +164,9 @@ def spec(spec_id: str, *, intent: str, strategies: dict[str, Any] | None = None,
                     raise PostconditionError(spec_id, c, args, result)
             return result
 
-        wrapper.__specguard_id__ = spec_id  # type: ignore[attr-defined]
-        wrapper.__specguard_raw__ = raw  # type: ignore[attr-defined]
-        wrapper.__specguard_entry__ = entry  # type: ignore[attr-defined]
+        wrapper.__pinbehave_id__ = spec_id  # type: ignore[attr-defined]
+        wrapper.__pinbehave_raw__ = raw  # type: ignore[attr-defined]
+        wrapper.__pinbehave_entry__ = entry  # type: ignore[attr-defined]
         return wrapper
 
     return deco
@@ -191,11 +191,11 @@ def _contract(kind: str) -> Callable[..., Callable[[Callable[..., Any]], Callabl
     def factory(pred: Callable[..., Any], desc: str | None = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         def deco(fn: Callable[..., Any]) -> Callable[..., Any]:
             c = Contract(kind, pred, desc)
-            entry = getattr(fn, "__specguard_entry__", None)
+            entry = getattr(fn, "__pinbehave_entry__", None)
             if entry is not None:  # placed above @spec
                 _attach(entry, c, front=True)
             else:  # decorators apply bottom-up; prepend to keep source order
-                fn.__specguard_pending__ = [c, *getattr(fn, "__specguard_pending__", [])]  # type: ignore[attr-defined]
+                fn.__pinbehave_pending__ = [c, *getattr(fn, "__pinbehave_pending__", [])]  # type: ignore[attr-defined]
             return fn
         return deco
 

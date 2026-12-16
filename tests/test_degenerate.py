@@ -1,8 +1,8 @@
-from specguard import ensures, prop, props, spec
-from specguard import registry
-from specguard.config import Config
-from specguard.degenerate import audit, register_standin
-from specguard.runner import audit_findings
+from pinbehave import ensures, prop, props, spec
+from pinbehave import registry
+from pinbehave.config import Config
+from pinbehave.degenerate import audit, register_standin
+from pinbehave.runner import audit_findings
 
 
 def _cfg(tmp_path):
@@ -84,5 +84,5 @@ def test_custom_standin(tmp_path):
         msgs = [w.message for w in audit_findings(registry.get("D-7"), _cfg(tmp_path))]
         assert any("'always_seven'" in m for m in msgs)
     finally:
-        from specguard import degenerate
+        from pinbehave import degenerate
         degenerate._FACTORIES.pop("always_seven")

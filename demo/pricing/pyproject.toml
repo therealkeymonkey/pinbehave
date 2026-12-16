@@ -3,6 +3,6 @@ name = "pricing-demo"
 version = "0.0.0"
 requires-python = ">=3.11"
 
-[tool.specguard]
+[tool.pinbehave]
 modules = ["pricing"]
 locked_dir = "specs/locked"

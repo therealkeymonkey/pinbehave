@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from specguard import lockfile, registry
-from specguard.config import Config
-from specguard.contracts import set_runtime_checks
+from pinbehave import lockfile, registry
+from pinbehave.config import Config
+from pinbehave.contracts import set_runtime_checks
 
 
 @pytest.fixture(autouse=True)
@@ -32,12 +32,12 @@ class Project:
         self.locked = root / "specs" / "locked"
         self.locked.mkdir(parents=True)
         (root / "pyproject.toml").write_text(
-            f'[tool.specguard]\nmodules = ["{self.module}"]\nlocked_dir = "specs/locked"\n'
+            f'[tool.pinbehave]\nmodules = ["{self.module}"]\nlocked_dir = "specs/locked"\n'
             "max_examples = 150\naudit_examples = 60\n")
 
     @property
     def cfg(self) -> Config:
-        from specguard import config
+        from pinbehave import config
         return config.load(self.root)
 
     def write_code(self, code: str) -> Path:

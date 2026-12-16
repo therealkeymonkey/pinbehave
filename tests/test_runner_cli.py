@@ -4,12 +4,12 @@ import json
 import jsonschema
 import pytest
 
-from specguard import cli, runner
-from specguard.report import SCHEMA
+from pinbehave import cli, runner
+from pinbehave.report import SCHEMA
 
 CODE = '''
 import math
-from specguard import spec, requires, ensures, prop
+from pinbehave import spec, requires, ensures, prop
 
 @spec("P-1", intent="qty x price, 10% off over 100 units", boundaries={{"qty": [100]}})
 @requires(lambda qty, price: 0 <= qty <= 10_000 and 0 <= price <= 1_000)
@@ -51,12 +51,12 @@ def test_lock_states(project):
     assert [f.check for f in r.errors] == ["lock"] and "no locked examples" in r.errors[0].message
 
     project.write_cases("P-1", CASES, approve=False)
-    r = runner.check_entry(__import__("specguard").registry.get("P-1"), project.cfg)
+    r = runner.check_entry(__import__("pinbehave").registry.get("P-1"), project.cfg)
     assert any("draft" in f.message for f in r)
 
     project.write_cases("P-1", CASES)
     project.edit_locked("P-1", lambda d: d["cases"][0].__setitem__("expected", 180.0))
-    r = runner.check_entry(__import__("specguard").registry.get("P-1"), project.cfg)
+    r = runner.check_entry(__import__("pinbehave").registry.get("P-1"), project.cfg)
     [f] = r
     assert f.check == "lock" and "changed after it was approved" in f.message
 
@@ -73,7 +73,7 @@ def test_json_report_matches_schema(project, capsys):
 
 def test_warnings_only_exit_code(project, capsys):
     project.write_code('''
-from specguard import spec, prop, props
+from pinbehave import spec, prop, props
 @spec("S-1", intent="sort")
 @prop(props.idempotent)
 def s(xs: list[int]) -> list[int]:
@@ -124,7 +124,7 @@ def test_import_error_is_reported(project):
 
 
 def test_empty_modules_scans_the_project(project, capsys):
-    (project.root / "pyproject.toml").write_text('[tool.specguard]\nmodules = []\n')
+    (project.root / "pyproject.toml").write_text('[tool.pinbehave]\nmodules = []\n')
     project.write_code(CODE.format(op=">"))
     project.write_cases("P-1", CASES)
     assert cli.main(["check", "--json"]) == 0
@@ -132,7 +132,7 @@ def test_empty_modules_scans_the_project(project, capsys):
 
 
 def test_finding_no_specs_is_an_error(project, capsys):
-    (project.root / "pyproject.toml").write_text('[tool.specguard]\nmodules = []\n')
+    (project.root / "pyproject.toml").write_text('[tool.pinbehave]\nmodules = []\n')
     (project.root / "plain.py").write_text("def f(x):\n    return x\n")
     assert cli.main(["check", "--json"]) == 1
     [f] = json.loads(capsys.readouterr().out)["findings"]

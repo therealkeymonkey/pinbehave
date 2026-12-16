@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "specguard"
+name = "pinbehave"
 version = "0.1.0"
 description = "Guardrails for AI-written Python: contracts, human-locked examples and a weak-spec audit that coding agents can't quietly weaken"
 readme = "README.md"
@@ -26,20 +26,20 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/therealkeymonkey/specguard"
-Issues = "https://github.com/therealkeymonkey/specguard/issues"
+Homepage = "https://github.com/therealkeymonkey/pinbehave"
+Issues = "https://github.com/therealkeymonkey/pinbehave/issues"
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "jsonschema>=4"]
 
 [project.scripts]
-specguard = "specguard.cli:main"
+pinbehave = "pinbehave.cli:main"
 
 [project.entry-points.pytest11]
-specguard = "specguard.pytest_plugin"
+pinbehave = "pinbehave.pytest_plugin"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/specguard"]
+packages = ["src/pinbehave"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

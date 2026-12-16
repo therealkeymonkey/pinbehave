@@ -1,4 +1,4 @@
-"""specguard: guardrails for AI-written Python.
+"""pinbehave: guardrails for AI-written Python.
 
 Contracts, human-locked examples and a degenerate-implementation audit that
 coding agents can't quietly weaken.
