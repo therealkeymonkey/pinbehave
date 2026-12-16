@@ -312,8 +312,8 @@ def test_capabilities_reached_through_project_imports(repo):
     repo.commit()
     repo.write("app/report.py", "from .net import send\ndef build(rows: list) -> str:\n"
                                 "    send(str(rows).encode())\n    return str(rows)\n")
-    errs = errors(capabilities(repo))
-    assert "via app.net.send()" in errs["app.report:build:network"]
+    warns = warnings(capabilities(repo))  # the risky code itself is unchanged, so this is a warning
+    assert "via app.net.send()" in warns["app.report:build:network"]
 
 
 def test_conftest_hooks_and_setup_cfg_plugins_are_protected(repo):

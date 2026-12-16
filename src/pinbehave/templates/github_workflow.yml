@@ -10,11 +10,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      # Install pinbehave from outside the repository and pin it (a tag or commit), so a pull request
-      # can't change the checker that checks it.
-      - run: pip install -e . "pinbehave @ git+https://github.com/therealkeymonkey/pinbehave@main"
+      # pinbehave is installed from outside the repository at a pinned release, so a pull request can't
+      # change the checker that checks it. Update the version deliberately.
+      - run: pip install -e . "pinbehave @ git+https://github.com/therealkeymonkey/pinbehave@v{version}"
       - name: pinbehave guard
         run: |
-          if [ -n "${{ github.base_ref }}" ]; then BASE="origin/${{ github.base_ref }}"; else BASE="${{ github.event.before }}"; fi
-          git cat-file -e "$BASE^{commit}" 2>/dev/null || BASE="HEAD~1"
+          if [ -n "${{ github.base_ref }}" ]; then
+            BASE="origin/${{ github.base_ref }}"
+          elif git cat-file -e "${{ github.event.before }}^{commit}" 2>/dev/null; then
+            BASE="${{ github.event.before }}"
+          else
+            # a new branch or a force-push: compare with the default branch instead of skipping the check
+            BASE="$(git merge-base HEAD "origin/${{ github.event.repository.default_branch }}")"
+          fi
           pinbehave guard --base "$BASE" --json

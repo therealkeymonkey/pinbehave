@@ -18,9 +18,12 @@ This project uses `pinbehave` to check AI-written code. Follow these rules:
   - **`protected`**: you changed a file that controls the checks themselves (hooks, CI, pre-commit,
     pytest or pinbehave config, CODEOWNERS, signing keys, this block). Undo it and ask the user to
     make the change. Edits to these files are blocked or flagged on purpose.
-  - Never write or edit `.pinbehave/accepted.json` or `.pinbehave/allowed_signers` by hand, and
-    never run `pinbehave approve` for tests, capabilities or files. Approval only counts when a
-    person gives it.
+  - **`spec`**: you narrowed `@requires`, removed or changed an `@ensures`/`@prop`, or changed or
+    removed `@spec`. Specs are the rules the code is held to: restore it, or explain to the user why
+    the rule itself should change.
+  - Never write or edit `.pinbehave/accepted.json` or `.pinbehave/allowed_signers` by hand, never
+    run `pinbehave approve` for tests, capabilities, files or specs, and never commit with
+    `--no-verify`. Approval only counts when a person gives it.
 
 - Give public functions type hints: the behaviour diff generates inputs from them, and functions
   without hints can't be checked.

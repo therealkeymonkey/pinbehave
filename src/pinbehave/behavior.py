@@ -85,6 +85,61 @@ def changed_modules(root: Path, base: str) -> list[Change]:
     return changes
 
 
+MAX_DEPENDENTS = 40
+
+
+def _project_imports(src: str, module: str, package: bool = False) -> set[str]:
+    """Absolute names of modules imported by `src` (for `from a import b`, both `a` and `a.b`)."""
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return set()
+    parts = module.split(".") if module else []
+    out: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            out.update(a.name for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            source = node.module or ""
+            if node.level:
+                drop = node.level - (1 if package else 0)
+                if drop > len(parts):
+                    continue
+                source = ".".join([*parts[:len(parts) - drop], *([node.module] if node.module else [])])
+            if source:
+                out.add(source)
+                out.update(f"{source}.{a.name}" for a in node.names)
+    return out
+
+
+def _module_source(root: Path, module: str) -> str | None:
+    rel = module.replace(".", "/")
+    for cand in (f"{rel}.py", f"{rel}/__init__.py", f"src/{rel}.py", f"src/{rel}/__init__.py"):
+        p = root / cand
+        if p.is_file():
+            try:
+                return p.read_text(errors="ignore")
+            except OSError:
+                return None
+    return None
+
+
+def dependents(root: Path, changed: list[Change]) -> list[Change]:
+    """Unchanged, tracked modules that import a changed one: a helper changed elsewhere can change them."""
+    names = {module_name(c.new or c.old)[0] for c in changed}
+    seen = {c.new for c in changed} | {c.old for c in changed}
+    out: list[Change] = []
+    for rel in _git(root, "ls-files", "--", "*.py").splitlines():
+        if rel in seen or is_test_file(rel) or not (root / rel).is_file():
+            continue
+        src = (root / rel).read_text(errors="ignore")
+        if _project_imports(src, module_name(rel)[0], rel.endswith("__init__.py")) & names:
+            out.append(Change("U", rel, rel))
+            if len(out) >= MAX_DEPENDENTS:
+                break
+    return out
+
+
 def module_name(rel: str) -> tuple[str, str]:
     """('app.pricing', 'src') for src/app/pricing.py; second item is the import root under the tree."""
     parts = list(Path(rel).with_suffix("").parts)
@@ -317,6 +372,10 @@ def diff(root: Path, base: str = "HEAD", *, n: int = 100, paths: list[str] | Non
     files = [f for f in files if f.status != "D"]
     if not files:
         return res
+    try:
+        files += dependents(root, files)
+    except GitError:
+        pass
 
     with tempfile.TemporaryDirectory(prefix="pinbehave-diff-") as t:
         tmp = Path(t)
@@ -340,22 +399,52 @@ def diff(root: Path, base: str = "HEAD", *, n: int = 100, paths: list[str] | Non
                 res.report.findings.append(Finding(
                     WARN, mod, "regression",
                     f"module renamed from {old_mod}; imports of the old name will break"))
-            seeds = {"literals": module_literals(base_src, cur_src),
+            imported_srcs = [src for m in _project_imports(cur_src, mod, rel.endswith("__init__.py"))
+                             for src in [_module_source(root, m)] if src]
+            seeds = {"literals": module_literals(base_src, cur_src, *imported_srcs),  # thresholds may be imported
                      "calls": test_call_seeds(root, _top_level_names(cur_src))}
             (work / "seeds.pkl").write_bytes(pickle.dumps(seeds))
+            base_params = {k: [a.arg for a in [*d.args.posonlyargs, *d.args.args, *d.args.kwonlyargs]]
+                           for k, d in _function_defs(base_src).items()}
             sample = _worker({"op": "sample", "module": mod, "paths": cur_paths, "tmp": str(work), "n": n,
-                              "inputs_out": str(work / "inputs.pkl"), "seeds_file": str(work / "seeds.pkl")},
-                             work, timeout)
+                              "inputs_out": str(work / "inputs.pkl"), "seeds_file": str(work / "seeds.pkl"),
+                              "base_params": base_params}, work, timeout)
             if sample.get("import_error"):
-                res.report.findings.append(Finding(ERROR, mod, "setup",
-                                                   f"could not import current version: {sample['import_error']}"))
+                err = sample["import_error"]
+                what = "comparison crashed" if err.startswith("worker crashed") else "could not import current version"
+                res.report.findings.append(Finding(ERROR, mod, "setup", f"{what}: {err}"))
                 continue
             replay = _worker({"op": "replay", "module": old_mod, "paths": base_paths, "tmp": str(work),
                               "inputs_file": str(work / "inputs.pkl")}, work, timeout)
             if replay.get("import_error"):
-                res.report.findings.append(Finding(WARN, mod, "setup",
-                                                   f"could not import base version: {replay['import_error']}"))
+                # fail closed: nothing in this module was compared
+                res.report.findings.append(Finding(
+                    ERROR, mod, "setup", f"could not import base version, so nothing was compared: "
+                                         f"{replay['import_error']}",
+                    hint=("fix the environment so the base commit imports (e.g. install its dependencies), or "
+                          f"if this is expected ask a human to run `pinbehave approve behavior {mod}.* --reason ...`")))
+                if accepted.get(f"{mod}.*"):
+                    res.report.findings[-1].level = WARN
                 continue
+            # functions whose type hints were removed: generate inputs from the base version's hints instead
+            no_hints = [name for name, cur in sample["functions"].items()
+                        if cur.get("status") == "skipped" and str(cur.get("reason", "")).startswith("cannot generate")
+                        and name in replay.get("names", [])]
+            if no_hints:
+                b = _worker({"op": "sample", "module": old_mod, "paths": base_paths, "tmp": str(work), "n": n,
+                             "inputs_out": str(work / "inputs_base.pkl"), "seeds_file": str(work / "seeds.pkl"),
+                             "functions": no_hints}, work, timeout)
+                c = _worker({"op": "replay", "module": mod, "paths": cur_paths, "tmp": str(work),
+                             "inputs_file": str(work / "inputs_base.pkl"), "functions": no_hints}, work, timeout)
+                for name in no_hints:
+                    bs, cr = b.get("functions", {}).get(name, {}), c.get("functions", {}).get(name, {})
+                    if bs.get("status") == "ok" and cr.get("status") == "ok":
+                        sample["functions"][name] = {**cr, "inputs": bs["inputs"], "params": bs["params"],
+                                                     "hints_from_base": True}
+                        replay["functions"][name] = {**bs, "params": bs["params"]}
+                        res.report.findings.append(Finding(
+                            WARN, f"{mod}.{name}", "setup",
+                            "type hints were removed; compared using the base version's hints"))
             old_defs, new_defs = _function_defs(base_src), _function_defs(cur_src)
             accepted_here = {q.rsplit(".", 1)[1] for q in accepted if q.rsplit(".", 1)[0] == mod}
 
@@ -394,6 +483,11 @@ def diff(root: Path, base: str = "HEAD", *, n: int = 100, paths: list[str] | Non
                 old = replay["functions"].get(name, {"status": "missing"})
                 if old["status"] == "missing":
                     continue  # new function: nothing to regress
+                if cur.get("shared_only"):
+                    res.report.findings.append(Finding(
+                        WARN, qual, "regression",
+                        "new optional parameters; compared on the existing parameters with the new ones left at "
+                        "their defaults"))
                 if old["params"] != cur["params"]:
                     res.report.findings.append(Finding(
                         WARN, qual, "regression",
@@ -419,6 +513,10 @@ def diff(root: Path, base: str = "HEAD", *, n: int = 100, paths: list[str] | Non
                 more = "; ".join(f"{name}{_call_text(cur['inputs'][k])}: {_outcome(old['outputs'][k])!r} -> "
                                  f"{_outcome(cur['outputs'][k])!r}" for k in _diverse(diffs, cur["inputs"])[1:3])
                 via = changed_only_via(name)
+                if ch.status == "U":  # file unchanged: the change came from a module it imports
+                    imported = _project_imports(cur_src, mod, rel.endswith("__init__.py"))
+                    via = sorted(q for q in accepted if q.rsplit(".", 1)[0] in imported)
+                    what += " (this file is unchanged; the change comes from a module it imports)"
                 if qual in accepted:
                     f = Finding(WARN, qual, "regression",
                                 f"{what} on {len(diffs)}/{len(cur['outputs'])} inputs (accepted: {accepted[qual]})",

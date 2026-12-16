@@ -13,7 +13,7 @@ from typing import Any
 from . import config, lockfile, registry, runner
 from .contracts import set_runtime_checks
 from .examples import run_cases
-from .report import Report, jsonable
+from .report import ERROR, Finding, Report, jsonable
 
 
 def cmd_diff(args: argparse.Namespace) -> int:
@@ -94,7 +94,7 @@ def cmd_approvals(args: argparse.Namespace) -> int:
         print(f"  ignored  {f.spec}: {f.message}")
     if not a.trusted and not a.problems:
         print("  none")
-    return 1 if a.problems else 0
+    return 0  # ignored approvals are warnings; the guard reports them
 
 
 def cmd_signers(args: argparse.Namespace) -> int:
@@ -114,19 +114,35 @@ def cmd_signers(args: argparse.Namespace) -> int:
     return 0
 
 
-def guard_report(base: str = "HEAD", examples: int = 100, cfg: config.Config | None = None) -> Report:
-    """diff + tamper + capabilities + protected files + spec checks, as one report."""
-    from . import approvals, behavior, capabilities, protect, tamper
+def guard_report(base: str = "HEAD", examples: int = 100, cfg: config.Config | None = None,
+                 timeout: int = 300) -> Report:
+    """diff + tamper + capabilities + protected files + spec changes + spec checks, as one report."""
+    from . import approvals, behavior, capabilities, protect, specdiff, tamper
     cfg = cfg or config.load()
     root = cfg.root
     try:
-        base = behavior.resolve(root, base)  # pin once, so diff and tamper compare against the same commit
-    except behavior.GitError:
-        pass  # each check reports the missing base itself
+        base = behavior.resolve(root, base)  # pin once, so every check compares against the same commit
+    except behavior.GitError as e:
+        # fail closed: without a base nothing can be compared. Passing is only for a repository with no
+        # commits yet, or a project that isn't in git at all (specs only; each check says it was skipped).
+        def git_ok(*a: str) -> bool:
+            try:
+                behavior._git(root, *a)
+                return True
+            except behavior.GitError:
+                return False
+        if git_ok("rev-parse", "--git-dir") and (git_ok("rev-parse", "--verify", "HEAD") or base != "HEAD"):
+            report = Report(label="specs")
+            report.findings.append(Finding(
+                ERROR, "<guard>", "setup", f"git base {base!r} not found, so no change could be compared "
+                                           f"({str(e).splitlines()[-1]})",
+                hint="fetch the base (in CI, use `fetch-depth: 0`) or pass an existing commit with --base"))
+            return report
+    sd = specdiff.specdiff(root, base)
     p = protect.protect(root, base)
     c = capabilities.capabilities(root, base)
     t = tamper.tamper(root, base)
-    d = behavior.diff(root, base, n=examples)
+    d = behavior.diff(root, base, n=examples, timeout=timeout)
     specs = runner.run(cfg)
     spec_findings = [f for f in specs.findings if not f.message.startswith("no @spec functions found")]
     try:
@@ -136,10 +152,12 @@ def guard_report(base: str = "HEAD", examples: int = 100, cfg: config.Config | N
     except behavior.GitError:
         approval_problems = []
     report = Report(label="specs")
-    report.findings = [*p.findings, *c.findings, *t.findings, *d.report.findings, *approval_problems, *spec_findings]
+    report.findings = [*p.findings, *sd.findings, *c.findings, *t.findings, *d.report.findings, *approval_problems,
+                       *spec_findings]
     report.specs_checked = specs.specs_checked
     report.extra = {"functions_compared": d.report.specs_checked, "test_files_compared": t.specs_checked,
-                    "files_checked": p.specs_checked, "modules_scanned": c.specs_checked}
+                    "files_checked": p.specs_checked, "modules_scanned": c.specs_checked,
+                    "spec_modules_checked": sd.specs_checked}
     return report
 
 
@@ -241,6 +259,17 @@ def cmd_lock(args: argparse.Namespace) -> int:
         return 1
     lockfile.approve(lf, who)
     print(f"locked {path}")
+    # locked files are protected; record the approval this command just gave, so the guard accepts it
+    from . import approvals, behavior
+    try:
+        root = config.find_root()
+        rel = path.resolve().relative_to(root.resolve()).as_posix()
+        approvals.record(root, behavior.resolve(root, "HEAD"), rel, f"locked by {who}", kind="file")
+    except (behavior.GitError, ValueError):
+        pass  # not in a git repository (or not under it): nothing to approve against
+    except approvals.ApprovalError as e:
+        print(f"note: the lock is saved, but recording its approval failed: {e}\n"
+              f"run `pinbehave approve file {path} --reason \"...\"` with your signing key", file=sys.stderr)
     return 0
 
 
@@ -263,6 +292,56 @@ def _edited_path(data: dict[str, Any]) -> Path | None:
     ti = data.get("tool_input") or {}
     p = ti.get("file_path") or ti.get("notebook_path") or ti.get("path")
     return Path(p) if p else None
+
+
+HOOK_DIFF_TIMEOUT = 45  # seconds per module in the post-edit hook, well inside the hook's own timeout
+
+# Shell commands an agent must not run: they approve, lock or re-sign on a human's behalf, or rewrite
+# files the guard protects. A determined agent can get around this (it's string matching); pre-commit
+# and CI are the backstop. It stops the easy and accidental cases.
+RISKY_COMMANDS = (
+    (r"\bpinbehave\s+(approve|lock|signers)\b", "approving, locking and managing signing keys is for a human"),
+    (r"\b(tamper|diff)\b[^|;&]*--accept\b.*\btests?/", "approving test changes is for a human"),
+    (r"lockfile\.approve|approvals\.record|add_signer", "approving or locking from code is for a human"),
+    (r"\bscript\s+-\w*q", "faking a terminal to pass an approval prompt is not allowed"),
+    (r"--no-verify\b", "skipping the pre-commit checks is not allowed"),
+)
+WRITE_WORDS = r"(>|\btee\b|\bsed\s+-i|\bperl\s+-[a-z]*i|\bmv\b|\bcp\b|\brm\b|\bln\b|\btruncate\b|\bchmod\b|" \
+              r"\bpython[0-9.]*\b|\bgit\s+(checkout|restore|rm|mv)\b|open\()"
+
+
+def _risky_command(command: str, cfg: config.Config) -> str | None:
+    import re as _re
+
+    from . import protect
+    for pattern, why in RISKY_COMMANDS:
+        if _re.search(pattern, command):
+            return why
+    if not _re.search(WRITE_WORDS, command):
+        return None
+    paths = [".pinbehave/", str(Path(cfg.locked_dir).as_posix()).rstrip("/") + "/", *protect.INSTRUCTION_FILES]
+    paths += [p.replace("**/", "").replace("/**", "/") for p, level, _ in protect.DEFAULT_PROTECTED if level == "error"]
+    hit = next((p for p in paths if p and p in command), None)
+    return f"this command may change {hit}, which the guard protects" if hit else None
+
+
+def _changes_instruction_block(target: Path, data: dict[str, Any]) -> bool:
+    """Would this Edit/Write/MultiEdit change the pinbehave block of AGENTS.md or CLAUDE.md?"""
+    from . import protect
+    try:
+        current = target.read_text() if target.exists() else ""
+    except OSError:
+        return False
+    ti = data.get("tool_input") or {}
+    if "content" in ti:
+        proposed = str(ti["content"])
+    else:
+        proposed = current
+        for e in ti.get("edits") or [ti]:
+            old, new = str(e.get("old_string", "")), str(e.get("new_string", ""))
+            if old:
+                proposed = proposed.replace(old, new) if e.get("replace_all") else proposed.replace(old, new, 1)
+    return protect._block(current) != protect._block(proposed)
 
 
 def cmd_hook(args: argparse.Namespace) -> int:
@@ -288,17 +367,39 @@ def cmd_hook(args: argparse.Namespace) -> int:
         except ValueError:
             return 0
         hit = protect.is_protected(cfg.root, rel)
+        if rel.startswith(".pinbehave/"):
+            hit = ("error", "approvals and trusted keys")
         if hit and hit[0] == "error":
             print(f"Blocked: {rel} is protected ({hit[1]}). An agent must not change it on its own. Explain what "
                   "you want to change and why, and ask the user to make the change.", file=sys.stderr)
             return 2
+        if Path(rel).name in protect.INSTRUCTION_FILES and _changes_instruction_block(target, data):
+            print(f"Blocked: this edit changes the pinbehave section of {rel}, which tells agents how their work "
+                  "is checked. Leave that section as it is and ask the user if it needs to change.", file=sys.stderr)
+            return 2
         return 0
 
-    # post-edit
-    if path is not None and path.suffix != ".py":
+    if args.event == "pre-bash":
+        command = str((data.get("tool_input") or {}).get("command", ""))
+        why = _risky_command(command, cfg)
+        if why:
+            print(f"Blocked: {why}. Explain what you need and ask the user to do it.", file=sys.stderr)
+            return 2
         return 0
+
+    # post-edit: Python files, and the non-Python files the guard protects
+    if path is not None and path.suffix != ".py":
+        from . import protect
+        target = (cfg.root / path).resolve() if not path.is_absolute() else path.resolve()
+        try:
+            rel = target.relative_to(cfg.root.resolve()).as_posix()
+        except ValueError:
+            return 0
+        if not (protect.is_protected(cfg.root, rel) or Path(rel).name in (*protect.INSTRUCTION_FILES,
+                                                                          "pyproject.toml", "setup.cfg")):
+            return 0
     set_runtime_checks(False)
-    report = guard_report(cfg=cfg)
+    report = guard_report(cfg=cfg, timeout=HOOK_DIFF_TIMEOUT)
     if report.errors or (report.warnings and not args.errors_only):
         print("pinbehave found problems after this edit. Fix them before moving on:\n" + report.to_json(),
               file=sys.stderr)
@@ -389,7 +490,7 @@ def build_parser() -> argparse.ArgumentParser:
     i.set_defaults(func=cmd_init)
 
     h = sub.add_parser("hook", help="entry point for Claude Code hooks (reads hook JSON on stdin)")
-    h.add_argument("event", choices=["pre-edit", "post-edit"])
+    h.add_argument("event", choices=["pre-edit", "post-edit", "pre-bash"])
     h.add_argument("--errors-only", action="store_true", help="post-edit: ignore warnings")
     h.set_defaults(func=cmd_hook)
     return p

@@ -58,7 +58,7 @@ CATEGORIES = (
              why="can run code that isn't in the repository"),
     Category("unsafe deserialization", ERROR, ERROR,
              modules=("pickle", "cPickle", "_pickle", "marshal", "shelve", "dill", "cloudpickle", "jsonpickle"),
-             calls=("yaml.unsafe_load", "yaml.full_load", "pandas.read_pickle", "numpy.load", "joblib.load"),
+             calls=("yaml.unsafe_load", "yaml.full_load", "pandas.read_pickle", "joblib.load"),
              why="can run code hidden in the data it loads"),
     Category("native code", ERROR, ERROR,
              modules=("ctypes", "cffi", "_ctypes"),
@@ -86,12 +86,27 @@ def _dotted(node: ast.AST) -> str | None:
 class _Scanner(ast.NodeVisitor):
     """Collect (scope, category, detail) for one module."""
 
-    def __init__(self, module: str = "") -> None:
-        self.module = module  # dotted name of the file being scanned, for relative imports
-        self.aliases: dict[str, str] = {}
+    def __init__(self, module: str = "", package: bool = False) -> None:
+        self.module = module    # dotted name of the file being scanned, for relative imports
+        self.package = package  # True for __init__.py: relative imports start from the package itself
+        # one alias table per scope (module, then each enclosing function or class); LOCAL marks a name
+        # bound to something we can't resolve (a parameter, a local value), which shadows outer aliases
+        self.alias_stack: list[dict[str, str]] = [{}]
         self.found: set[tuple[str, str, str]] = set()
         self.calls: dict[str, set[str]] = {}  # scope -> resolved names it calls (for propagation)
         self.scope: list[str] = []
+
+    def _bind(self, name: str, value: str) -> None:
+        self.alias_stack[-1][name] = value
+
+    def _lookup(self, name: str) -> str | None:
+        for table in reversed(self.alias_stack):
+            if name in table:
+                return table[name]
+        return None
+
+    def _is_local(self, dotted: str) -> bool:
+        return self._lookup(dotted.partition(".")[0]) == LOCAL
 
     # imports -------------------------------------------------------
     def _here(self) -> str:
@@ -106,10 +121,10 @@ class _Scanner(ast.NodeVisitor):
     def visit_Import(self, node: ast.Import) -> None:
         for a in node.names:
             if a.asname:
-                self.aliases[a.asname] = a.name
+                self._bind(a.asname, a.name)
             else:  # `import os.path` binds `os`
                 top = a.name.split(".")[0]
-                self.aliases[top] = top
+                self._bind(top, top)
             c = self._module_category(a.name)
             if c:
                 self.found.add((self._here(), c.name, f"import {a.name}"))
@@ -117,29 +132,36 @@ class _Scanner(ast.NodeVisitor):
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         source = node.module or ""
         if node.level:  # resolve `from .net import send` against this module's package
-            pkg = self.module.split(".")[:-node.level] if self.module else []
-            if self.module and len(self.module.split(".")) < node.level:
+            parts = self.module.split(".") if self.module else []
+            drop = node.level - (1 if self.package else 0)  # __init__.py *is* its package
+            if drop > len(parts):
                 return
+            pkg = parts[:len(parts) - drop]
             source = ".".join([*pkg, *([node.module] if node.module else [])])
         if not source:
             return
         for a in node.names:
             full = f"{source}.{a.name}"
-            self.aliases[a.asname or a.name] = full
-            c = self._module_category(node.module) or self._module_category(full)
+            self._bind(a.asname or a.name, full)
+            c = self._module_category(source) or self._module_category(full)
             if c is None:
                 c = next((c for c in CATEGORIES if full in c.calls), None)
             if c:
                 self.found.add((self._here(), c.name, f"from {source} import {a.name}"))
 
     # scopes --------------------------------------------------------
-    def _scoped(self, node: ast.AST, name: str) -> None:
+    def _scoped(self, node: ast.AST, name: str, params: list[str] = ()) -> None:  # type: ignore[assignment]
+        self._bind(name, LOCAL)  # the def itself shadows any import of the same name
         self.scope.append(name)
+        self.alias_stack.append(dict.fromkeys(params, LOCAL))
         self.generic_visit(node)
+        self.alias_stack.pop()
         self.scope.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._scoped(node, node.name)
+        a = node.args
+        params = [x.arg for x in [*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg] if x is not None]
+        self._scoped(node, node.name, params)
 
     visit_AsyncFunctionDef = visit_FunctionDef  # type: ignore[assignment]
 
@@ -149,8 +171,9 @@ class _Scanner(ast.NodeVisitor):
     # uses ----------------------------------------------------------
     def _resolve(self, dotted: str) -> str:
         head, _, rest = dotted.partition(".")
-        if head in self.aliases:
-            return self.aliases[head] + ("." + rest if rest else "")
+        target = self._lookup(head)
+        if target is not None and target != LOCAL:
+            return target + ("." + rest if rest else "")
         return dotted
 
     def _classify(self, name: str, node: ast.AST) -> bool:
@@ -161,6 +184,12 @@ class _Scanner(ast.NodeVisitor):
             if name in c.calls or any(name.startswith(m + ".") for m in c.modules):
                 self.found.add((here, c.name, name))
                 return True
+        if name == "numpy.load" and isinstance(node, ast.Call):  # safe unless pickles are allowed
+            allow = {k.arg: k.value for k in node.keywords}.get("allow_pickle")
+            if allow is not None and not (isinstance(allow, ast.Constant) and allow.value is False):
+                self.found.add((here, "unsafe deserialization", "numpy.load(allow_pickle=...)"))
+                return True
+            return False
         if name in ("yaml.load", "torch.load") and isinstance(node, ast.Call):
             kws = {k.arg: k.value for k in node.keywords}
             loader = kws.get("Loader") or (node.args[1] if len(node.args) > 1 else None)
@@ -173,31 +202,42 @@ class _Scanner(ast.NodeVisitor):
                 return True
         return False
 
+    def _assign(self, targets: list[ast.expr], value: ast.expr | None) -> None:
+        # `run = eval` / `sh: Any = os.system`: later calls through the new name resolve to the original.
+        # Anything else assigned to a name shadows an outer alias of that name.
+        dotted = _dotted(value) if value is not None else None
+        resolved = self._resolve(dotted) if dotted and not self._is_local(dotted) else None
+        for t in targets:
+            if isinstance(t, ast.Name):
+                self._bind(t.id, resolved or LOCAL)
+
     def visit_Assign(self, node: ast.Assign) -> None:
-        # `run = eval` / `sh = os.system`: later calls through the new name resolve to the original
-        value = _dotted(node.value)
-        if value:
-            for t in node.targets:
-                if isinstance(t, ast.Name):
-                    self.aliases[t.id] = self._resolve(value)
         self.generic_visit(node)
+        self._assign(node.targets, node.value)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        self.generic_visit(node)
+        if node.value is not None:
+            self._assign([node.target], node.value)
 
     def visit_Name(self, node: ast.Name) -> None:
-        # eval/exec passed around as values (map(eval, rows)) still run code
-        if isinstance(node.ctx, ast.Load) and node.id in BARE_DYNAMIC and node.id not in self.aliases:
-            self.found.add((self._here(), "dynamic code", node.id))
+        # eval/exec passed around as values (map(eval, rows), run = eval) still run code
+        if isinstance(node.ctx, ast.Load) and self._lookup(node.id) != LOCAL \
+                and self._resolve(node.id) in DYNAMIC_VALUES:
+            self.found.add((self._here(), "dynamic code", self._resolve(node.id)))
 
     def visit_Call(self, node: ast.Call) -> None:
         func = node.func
         name = _dotted(func)
+        local = bool(name) and self._is_local(name)  # a parameter or local value: we can't tell what it is
         if name:
-            self.calls.setdefault(self._here(), set()).add(self._resolve(name))
-        hit = bool(name) and self._classify(self._resolve(name), node)
+            self.calls.setdefault(self._here(), set()).add(name if local else self._resolve(name))
+        hit = bool(name) and not local and self._classify(self._resolve(name), node)
         # getattr(os, "system") and friends
         if isinstance(func, ast.Name) and func.id == "getattr" and len(node.args) >= 2 \
                 and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str):
             target = _dotted(node.args[0])
-            if target:
+            if target and not self._is_local(target):
                 hit = self._classify(f"{self._resolve(target)}.{node.args[1].value}", node) or hit
         if isinstance(func, ast.Attribute) and not hit:  # Path(...).unlink() and similar
             for c in CATEGORIES:
@@ -207,28 +247,31 @@ class _Scanner(ast.NodeVisitor):
 
     def visit_Subscript(self, node: ast.Subscript) -> None:  # os.environ["KEY"]
         name = _dotted(node.value)
-        if name:
+        if name and not self._is_local(name):
             self._classify(self._resolve(name), node)
         self.generic_visit(node)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:  # os.environ.get(...), bare references
         name = _dotted(node)
-        resolved = self._resolve(name) if name else ""
+        resolved = self._resolve(name) if name and not self._is_local(name) else ""
         if resolved.split(".")[:2] in (["os", "environ"], ["os", "environb"]):
             self.found.add((self._here(), "environment", ".".join(resolved.split(".")[:2])))
             return
+        if isinstance(node.ctx, ast.Load) and resolved in DYNAMIC_VALUES:  # map(builtins.eval, rows)
+            self.found.add((self._here(), "dynamic code", resolved))
         self.generic_visit(node)
 
 
 SAFE_YAML_LOADERS = {"yaml.SafeLoader", "yaml.CSafeLoader", "yaml.BaseLoader", "yaml.CBaseLoader"}
-BARE_DYNAMIC = {"eval", "exec", "__import__"}
+DYNAMIC_VALUES = {"eval", "exec", "__import__", "builtins.eval", "builtins.exec", "builtins.__import__"}
+LOCAL = "<local>"
 Scan = dict[tuple[str, str], set[str]]
 # module name -> {function: {category: details}} for project modules, so helpers are looked up once
 Resolver = Callable[[str], "dict[str, dict[str, set[str]]] | None"]
 
 
-def _direct(source: str, module: str) -> tuple[Scan, dict[str, set[str]], set[str]]:
-    s = _Scanner(module)
+def _direct(source: str, module: str, package: bool = False) -> tuple[Scan, dict[str, set[str]], set[str]]:
+    s = _Scanner(module, package)
     tree = ast.parse(source)
     s.visit(tree)
     out: Scan = {}
@@ -238,38 +281,41 @@ def _direct(source: str, module: str) -> tuple[Scan, dict[str, set[str]], set[st
     return out, s.calls, top
 
 
-def scan(source: str, module: str = "", resolver: Resolver | None = None) -> Scan:
+def scan(source: str, module: str = "", resolver: Resolver | None = None, package: bool = False) -> Scan:
     """{(scope, category): {details}} for one module's source.
 
     Capabilities flow through calls: a function that calls a helper in the same module, or a
     function imported from another project module (via `resolver`), gets the helper's
-    capabilities with a "via helper()" detail.
+    capabilities with a "via helper()" detail. Both kinds of call are followed together until
+    nothing changes, so chains like local -> imported -> local are covered.
     """
-    out, calls, top = _direct(source, module)
+    out, calls, top = _direct(source, module, package)
     own: dict[str, set[str]] = {}
     for (scope, cat) in out:
         own.setdefault(scope, set()).add(cat)
-    # helpers in this module, transitively
+    imported: dict[str, dict[str, set[str]]] = {}  # callee -> its capabilities, for project imports
+    if resolver:
+        for names in calls.values():
+            for callee in names:
+                mod, _, fn = callee.rpartition(".")
+                if mod and callee not in top and callee not in imported:
+                    table = resolver(mod) or {}
+                    imported[callee] = {cat: set() for cat in table.get(fn, {})}
     changed = True
     while changed:
         changed = False
         for scope, names in calls.items():
             for callee in names:
                 if callee in top and callee != scope:
-                    for cat in own.get(callee, set()) - own.get(scope, set()):
-                        own.setdefault(scope, set()).add(cat)
-                        out.setdefault((scope, cat), set()).add(f"via {callee}()")
-                        changed = True
-    # functions imported from other project modules
-    if resolver:
-        for scope, names in calls.items():
-            for callee in names:
-                mod, _, fn = callee.rpartition(".")
-                if not mod or callee in top:
+                    gained = own.get(callee, set())
+                elif callee in imported:
+                    gained = set(imported[callee])
+                else:
                     continue
-                caps = resolver(mod)
-                for cat in (caps or {}).get(fn) or {}:
+                for cat in gained - own.get(scope, set()):
+                    own.setdefault(scope, set()).add(cat)
                     out.setdefault((scope, cat), set()).add(f"via {callee}()")
+                    changed = True
     return out
 
 
@@ -287,7 +333,8 @@ def project_resolver(root: Path, depth: int = 2) -> Resolver:
         if path is None:
             return None
         try:
-            found = scan(path.read_text(), mod, (lambda m: resolve_module(m, level + 1)) if level < depth else None)
+            found = scan(path.read_text(), mod, (lambda m: resolve_module(m, level + 1)) if level < depth else None,
+                         package=path.name == "__init__.py")
         except (OSError, SyntaxError, UnicodeDecodeError):
             return None
         table: dict[str, dict[str, set[str]]] = {}
@@ -329,7 +376,7 @@ def capabilities(root: Path, base: str = "HEAD") -> Report:
         module = module_name(new_path)[0] or new_path
         try:
             new_src = (root / new_path).read_text()
-            new = scan(new_src, module, resolver)
+            new = scan(new_src, module, resolver, package=new_path.endswith("__init__.py"))
         except (OSError, UnicodeDecodeError):
             continue
         except SyntaxError as e:
@@ -341,7 +388,8 @@ def capabilities(root: Path, base: str = "HEAD") -> Report:
             try:
                 # helpers in other modules are looked up in their current versions for both sides,
                 # so only new calls to them count as gaining a capability
-                old = scan(_git(root, "show", f"{base_sha}:{old_path}"), module_name(old_path)[0], resolver)
+                old = scan(_git(root, "show", f"{base_sha}:{old_path}"), module_name(old_path)[0], resolver,
+                           package=old_path.endswith("__init__.py"))
             except (GitError, SyntaxError):
                 old = {}
         old_cats = {cat for (_s, cat) in old}
@@ -357,10 +405,16 @@ def capabilities(root: Path, base: str = "HEAD") -> Report:
                 continue  # the import is reported through the function that uses it
             c = _BY_NAME[cat]
             level = c.test_level if in_tests else c.level
+            indirect = all(d.startswith("via ") for d in gained)
+            if indirect:
+                # reached only by calling code that already had it: that code was reviewed before, and if it
+                # changed it gets its own finding. Worth a look, not a block.
+                level = WARN
             name = approval_name(module, scope, cat)
             where = "module level" if scope == "<module>" else scope
             moved = " (the module already had it elsewhere)" if cat in old_cats else ""
-            msg = f"{where} gained a new capability: {cat}, {c.why} ({', '.join(sorted(gained))}){moved}"
+            how = " through existing code" if indirect else ""
+            msg = f"{where} gained a new capability{how}: {cat}, {c.why} ({', '.join(sorted(gained))}){moved}"
             reason = approved.get("capability", name)
             if reason is not None:
                 report.findings.append(Finding(WARN, name, "capability", f"{msg} (approved: {reason})"))

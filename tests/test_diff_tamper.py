@@ -154,7 +154,9 @@ def test_guard_combines_and_templates_use_it(repo, capsys):
     assert "pinbehave guard --json" in (repo / "CLAUDE.md").read_text()
 
 
-def test_diff_seeds_find_narrow_changes_and_in_place_mutation(repo):
+def test_diff_seeds_find_narrow_changes(repo):
+    # the only change is case-insensitive matching of one prefix: random inputs almost never contain
+    # "pre-", so finding it shows the seeded literals at work (independent of which example is shown)
     repo.write("stock.py", '''
 def reserve(stock: dict[str, int], sku: str, qty: int) -> dict[str, int]:
     floor = -5 if sku.startswith("PRE-") else 0
@@ -163,21 +165,13 @@ def reserve(stock: dict[str, int], sku: str, qty: int) -> dict[str, int]:
         raise ValueError(sku)
     return {**stock, sku: left}
 ''')
-    repo.write("tests/test_stock.py", 'from stock import reserve\ndef test_r():\n    assert reserve({"A": 5}, "A", 2) == {"A": 3}\n')
+    repo.write("tests/test_stock.py", 'from stock import reserve\ndef test_r():\n'
+                                      '    assert reserve({"PRE-A": 0}, "PRE-A", 2) == {"PRE-A": -2}\n')
     repo.commit()
-    repo.write("stock.py", '''
-def reserve(stock: dict[str, int], sku: str, qty: int) -> dict[str, int]:
-    floor = -5 if sku.upper().startswith("PRE-") else 0
-    left = stock.get(sku, 0) - qty
-    if left < floor:
-        raise ValueError(sku)
-    stock[sku] = left
-    return stock
-''')
+    # lower-case "pre-a" now also gets the pre-order floor; found by consistently substituting the seed
+    repo.write("stock.py", (repo / "stock.py").read_text().replace('sku.startswith("PRE-")', 'sku.upper().startswith("PRE-")'))
     [f] = [f for f in behavior.diff(repo, n=20).report.findings if f.check == "regression"]
-    assert f.level == "error"
-    text = f"{f.message} {f.got} {f.hint}".lower()
-    assert "pre-" in text  # the narrow lowercase-prefix change is found via seeded literals
+    assert f.level == "error" and "behaviour changed" in f.message
 
 
 def test_diff_detects_in_place_mutation_alone(repo):

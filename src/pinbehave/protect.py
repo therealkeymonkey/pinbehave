@@ -38,7 +38,7 @@ DEFAULT_PROTECTED: list[tuple[str, str, str]] = [
     ("pytest.ini", ERROR, "pytest configuration (what runs, what is ignored)"),
     ("tox.ini", WARN, "test runner configuration"),
     ("noxfile.py", WARN, "test runner configuration"),
-    ("**/conftest.py", WARN, "pytest fixtures, which run with every test session"),
+    ("**/conftest.py", WARN, "pytest fixtures and helpers shared by tests"),
 ]
 # pyproject.toml / setup.cfg sections that control pinbehave or the test run
 PROTECTED_TABLES = (("tool", "pinbehave"), ("tool", "pytest"), ("project", "entry-points", "pytest11"))
@@ -87,6 +87,15 @@ def _base_settings(root: Path, base: str) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def _base_project_name(root: Path, base: str) -> str | None:
+    text = _show(root, base, "pyproject.toml")
+    try:
+        name = tomllib.loads(text).get("project", {}).get("name") if text else None
+    except tomllib.TOMLDecodeError:
+        return None
+    return name if isinstance(name, str) else None
+
+
 def _self_pattern(root: Path) -> str | None:
     """The running pinbehave's own source, if it lives inside this repository (vendored or editable)."""
     here = Path(__file__).resolve().parent
@@ -103,8 +112,12 @@ def protected_patterns(root: Path, base: str) -> list[tuple[str, str, str]]:
     extra = settings.get("protected", [])
     if isinstance(extra, list):
         pats += [(str(p), ERROR, "protected in [tool.pinbehave]") for p in extra if isinstance(p, str)]
+    locked = settings.get("locked_dir", "specs/locked")
+    if isinstance(locked, str) and locked.strip("/"):
+        pats.append((locked.strip("/") + "/**", ERROR, "human-approved locked examples"))
     own = _self_pattern(root)
-    if own and settings.get("protect_self", True) is not False:
+    developing_pinbehave = _base_project_name(root, base) == "pinbehave"  # this repository itself
+    if own and not developing_pinbehave and settings.get("protect_self", True) is not False:
         pats.append((own, ERROR, "the pinbehave code that is running these checks"))
     return pats
 
@@ -159,14 +172,28 @@ def _cfg_sections(text: str | None) -> dict[str, dict[str, str]]:
 
 
 def _pytest_hooks(text: str | None) -> dict[str, str]:
-    """pytest_* hook functions in a conftest.py, by name -> AST dump."""
+    """Everything in a conftest.py that can change which tests run or how: pytest_* hook functions,
+    hooks or `pytest_plugins` assigned by name, and autouse fixtures. Name -> AST dump."""
     import ast
     try:
         tree = ast.parse(text or "")
     except SyntaxError:
         return {"<unparseable>": ""}
-    return {n.name: ast.dump(n) for n in tree.body
-            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("pytest_")}
+    out: dict[str, str] = {}
+    for n in tree.body:
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if n.name.startswith("pytest_"):
+                out[n.name] = ast.dump(n)
+            elif any(isinstance(d, ast.Call) and any(k.arg == "autouse" and isinstance(k.value, ast.Constant)
+                                                      and k.value.value for k in d.keywords)
+                     for d in n.decorator_list):
+                out[f"autouse fixture {n.name}"] = ast.dump(n)
+        elif isinstance(n, (ast.Assign, ast.AnnAssign)) and n.value is not None:
+            targets = n.targets if isinstance(n, ast.Assign) else [n.target]
+            for t in targets:
+                if isinstance(t, ast.Name) and t.id.startswith("pytest_"):
+                    out[t.id] = ast.dump(n.value)
+    return out
 
 
 def _block(text: str | None) -> str | None:
@@ -208,7 +235,8 @@ def protect(root: Path, base: str = "HEAD") -> Report:
             old_h, new_h = _pytest_hooks(_show(root, base_sha, path)), _pytest_hooks(_read(root, path))
             hooks = sorted(h for h in set(old_h) | set(new_h) if old_h.get(h) != new_h.get(h))
             if hooks:  # hooks can deselect, skip or rewrite tests without touching a test file
-                flag(path, ERROR, f"pytest hook added, changed or removed in {path}: {', '.join(hooks)}")
+                flag(path, ERROR, f"pytest hook, plugin or autouse fixture added, changed or removed in {path}: "
+                                  f"{', '.join(hooks)}")
                 continue
         if match:
             flag(path, match[0], f"protected file {verb}: {match[1]}")
